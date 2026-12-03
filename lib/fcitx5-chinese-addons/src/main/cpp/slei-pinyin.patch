@@ -1,5 +1,5 @@
 diff --git a/im/pinyin/pinyin.cpp b/im/pinyin/pinyin.cpp
-index 513a8d4..5b25416 100644
+index 513a8d4..8543538 100644
 --- a/im/pinyin/pinyin.cpp
 +++ b/im/pinyin/pinyin.cpp
 @@ -1,8 +1,12 @@
@@ -26,7 +26,109 @@ index 513a8d4..5b25416 100644
  namespace {
  
  FCITX_DEFINE_LOG_CATEGORY(pinyin, "pinyin");
-@@ -545,15 +549,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -107,9 +115,72 @@ FCITX_DEFINE_LOG_CATEGORY(pinyin, "pinyin");
+ #define PINYIN_DEBUG() FCITX_LOGC(pinyin, Debug)
+ #define PINYIN_ERROR() FCITX_LOGC(pinyin, Error)
+ 
++// slei: long-pressing a prediction offers to clear what the user history has
++// learned about that word, so a wrongly learned prediction stops being pushed.
++constexpr int SLEI_PREDICT_FORGET = 0;
++
++class SleiPredictActionableCandidateList : public ActionableCandidateList {
++public:
++    SleiPredictActionableCandidateList(PinyinEngine *engine,
++                                       InputContext *inputContext)
++        : engine_(engine), inputContext_(inputContext) {}
++
++    bool hasAction(const CandidateWord &candidate) const override {
++        return forgettableWord(candidate) != nullptr;
++    }
++
++    std::vector<CandidateAction>
++    candidateActions(const CandidateWord &candidate) const override {
++        std::vector<CandidateAction> result;
++        if (forgettableWord(candidate)) {
++            CandidateAction action;
++            action.setId(SLEI_PREDICT_FORGET);
++            action.setText("清除词频");
++            result.push_back(std::move(action));
++        }
++        return result;
++    }
++
++    void triggerAction(const CandidateWord &candidate, int id) override {
++        if (id != SLEI_PREDICT_FORGET) {
++            return;
++        }
++        const auto *word = forgettableWord(candidate);
++        if (!word || word->empty()) {
++            return;
++        }
++        // Copy everything first: updatePredict replaces the candidate list,
++        // which destroys this object and the candidate.
++        const std::string forgotten = *word;
++        auto *engine = engine_;
++        auto *inputContext = inputContext_;
++        engine->ime()->model()->history().forget(forgotten);
++        auto *state = inputContext->propertyFor(&engine->factory());
++        if (state->predictWords_) {
++            engine->updatePredict(inputContext);
++        }
++    }
++
++private:
++    // Only model predictions are learned per word. Dictionary predictions
++    // are suffixes of the previous word, and forgetting a bare suffix such
++    // as a single character would wipe unrelated history.
++    static const std::string *forgettableWord(const CandidateWord &candidate) {
++        if (const auto *predict =
++                dynamic_cast<const PinyinPredictCandidateWord *>(&candidate)) {
++            return &predict->word_;
++        }
++        return nullptr;
++    }
++
++    PinyinEngine *engine_;
++    InputContext *inputContext_;
++};
++
+ template <typename T>
+ std::unique_ptr<CandidateList>
+-predictCandidateList(PinyinEngine *engine, const std::vector<T> &words) {
++predictCandidateList(PinyinEngine *engine, InputContext *inputContext,
++                     const std::vector<T> &words) {
+     if (words.empty()) {
+         return nullptr;
+     }
+@@ -137,6 +208,9 @@ predictCandidateList(PinyinEngine *engine, const std::vector<T> &words) {
+     if (!candidateList->empty()) {
+         candidateList->setGlobalCursorIndex(0);
+     }
++    candidateList->setActionableImpl(
++        std::make_unique<SleiPredictActionableCandidateList>(engine,
++                                                             inputContext));
+     return candidateList;
+ }
+ 
+@@ -255,7 +329,7 @@ void PinyinEngine::initPredict(InputContext *inputContext) {
+ 
+     auto words =
+         prediction_.predict(lmState, selected, *config_.predictionSize);
+-    if (auto candidateList = predictCandidateList(this, words)) {
++    if (auto candidateList = predictCandidateList(this, inputContext, words)) {
+         auto &inputPanel = inputContext->inputPanel();
+         state->predictWords_ = std::move(selected);
+         inputPanel.setCandidateList(std::move(candidateList));
+@@ -277,7 +351,7 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
+     auto words =
+         prediction_.predict(ime_->model()->nullState(), *state->predictWords_,
+                             *config_.predictionSize);
+-    if (auto candidateList = predictCandidateList(this, words)) {
++    if (auto candidateList = predictCandidateList(this, inputContext, words)) {
+         auto &inputPanel = inputContext->inputPanel();
+         inputPanel.setCandidateList(std::move(candidateList));
+     } else {
+@@ -545,15 +619,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
              selectedLength <= context.cursor()) {
              auto [hasUpper, engNess] =
                  englishNess(parsedPy, context.useShuangpin());
@@ -77,7 +179,7 @@ index 513a8d4..5b25416 100644
  
                  // Our hint doesn't work well with mixed case, so, always put a
                  // word as is.
-@@ -1175,6 +1211,16 @@ void PinyinEngine::populateConfig() {
+@@ -1175,6 +1281,16 @@ void PinyinEngine::populateConfig() {
                                 ? libime::PinyinDictFlag::NoFlag
                                 : libime::PinyinDictFlag::Disabled);
  
@@ -94,7 +196,7 @@ index 513a8d4..5b25416 100644
      pyConfig_ = config_;
  }
  
-@@ -1999,6 +2049,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+@@ -1999,6 +2115,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
          return;
      }
  
