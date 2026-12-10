@@ -7,8 +7,10 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import android.widget.Toast
 import androidx.preference.PreferenceManager
 import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.clipboardsync.MainService
 
 @SuppressLint("NewApi")
 class QuickSyncTileService : TileService() {
@@ -40,6 +42,10 @@ class QuickSyncTileService : TileService() {
         super.onClick()
         val enabled = prefs.getBoolean(PREF_QUICK_SYNC, DEFAULT_QUICK_SYNC_ENABLED)
         val newValue = !enabled
+        if (newValue && !MainService.hasConfiguredServer(this)) {
+            Toast.makeText(this, R.string.clipboard_sync_server_address_required, Toast.LENGTH_SHORT).show()
+            return
+        }
         prefs.edit()
             .putBoolean(PREF_QUICK_SYNC, newValue)
             .putBoolean(PREF_QUICK_SYNC_UNREACHABLE, false)

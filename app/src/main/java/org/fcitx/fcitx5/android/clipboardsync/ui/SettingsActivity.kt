@@ -34,7 +34,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.fcitx.fcitx5.android.clipboardsync.ClipboardSyncPrivatePrefs
 import org.fcitx.fcitx5.android.clipboardsync.MainService
+import org.fcitx.fcitx5.android.clipboardsync.ServerTransportPolicy
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.clipboardsync.SyncFilterPrefs
 import org.fcitx.fcitx5.android.clipboardsync.network.SyncClient
@@ -97,9 +99,11 @@ class SettingsActivity : AppCompatActivity() {
             private const val PROFILE_ONE_CLIP = "oneclip"
             private const val PROFILE_CLIP_CASCADE = "clipcascade"
             private const val PROFILE_CUSTOM = "custom"
-            private const val DEFAULT_SYNC_CLIPBOARD_URL = "http://192.168.10.45:5033"
-            private const val DEFAULT_ONE_CLIP_URL = "http://192.168.10.45:8899"
-            private const val DEFAULT_CLIP_CASCADE_URL = "http://192.168.10.45:8080"
+            private const val CLEARTEXT_WARNING_KEY = "server_cleartext_warning"
+            // Former prefilled addresses. Used only to recognise legacy saved values; never offered as defaults.
+            private const val LEGACY_SYNC_CLIPBOARD_URL = "http://192.168.10.45:5033"
+            private const val LEGACY_ONE_CLIP_URL = "http://192.168.10.45:8899"
+            private const val LEGACY_CLIP_CASCADE_URL = "http://192.168.10.45:8080"
         }
 
         private data class ServerProfile(
@@ -113,17 +117,17 @@ class SettingsActivity : AppCompatActivity() {
                 ServerProfile(
                     key = PROFILE_ONE_CLIP,
                     label = getString(R.string.server_profile_oneclip),
-                    defaultAddress = DEFAULT_ONE_CLIP_URL
+                    defaultAddress = ""
                 ),
                 ServerProfile(
                     key = PROFILE_CLIP_CASCADE,
                     label = getString(R.string.server_profile_clipcascade),
-                    defaultAddress = DEFAULT_CLIP_CASCADE_URL
+                    defaultAddress = ""
                 ),
                 ServerProfile(
                     key = PROFILE_SYNC_CLIPBOARD,
                     label = getString(R.string.server_profile_syncclipboard),
-                    defaultAddress = DEFAULT_SYNC_CLIPBOARD_URL
+                    defaultAddress = ""
                 ),
                 ServerProfile(
                     key = PROFILE_CUSTOM,
@@ -211,6 +215,10 @@ class SettingsActivity : AppCompatActivity() {
             syncCredentialPreferencesForActiveProfile()
             findPreference<Preference>(QUICK_SYNC_KEY)?.setOnPreferenceChangeListener { _, newValue ->
                 if (newValue == true) {
+                    if (!MainService.hasConfiguredServer(requireContext())) {
+                        Toast.makeText(requireContext(), R.string.clipboard_sync_server_address_required, Toast.LENGTH_SHORT).show()
+                        return@setOnPreferenceChangeListener false
+                    }
                     MainService.startSyncService(
                         requireContext(),
                         "settings-enable",
@@ -227,6 +235,7 @@ class SettingsActivity : AppCompatActivity() {
 
             val serverProfilePref = findPreference<Preference>(SERVER_PROFILE_KEY)
             updateServerProfileSummary(serverProfilePref)
+            updateCleartextWarning()
             serverProfilePref?.setOnPreferenceClickListener {
                 showServerProfileDialog()
                 true
@@ -285,6 +294,7 @@ class SettingsActivity : AppCompatActivity() {
             super.onResume()
             requireActivity().title = getString(R.string.settings_title)
             updateSyncFilterSummary(findPreference(SyncFilterPrefs.PREF_FILTER_ENTRY))
+            updateCleartextWarning()
             val prefs = preferenceManager.sharedPreferences
             syncQuickSyncSwitchState(prefs)
             QuickSyncTileService.requestTileRefresh(requireContext())
@@ -306,18 +316,21 @@ class SettingsActivity : AppCompatActivity() {
         private fun initializeServerProfileState() {
             val prefs = preferenceManager.sharedPreferences ?: return
             val editor = prefs.edit()
-            migrateLegacyCredentialProfiles(prefs, editor)
+            val secret = secretPrefs ?: return
+            val secretEditor = secret.edit()
+            migrateLegacyCredentialProfiles(secret, secretEditor)
 
             val currentType = prefs.getString(SERVER_PROFILE_TYPE_KEY, null)
-            val currentAddress = prefs.getString(SERVER_ADDRESS_KEY, "")?.trim().orEmpty()
-            val currentUsername = prefs.getString("username", null)
-            val currentPassword = prefs.getString("password", null)
+            val rawAddress = prefs.getString(SERVER_ADDRESS_KEY, "")?.trim().orEmpty()
+            val currentAddress = ServerTransportPolicy.effectiveAddress(rawAddress)
+            val currentUsername = secret.getString("username", null)
+            val currentPassword = secret.getString("password", null)
 
             val resolvedType = when {
                 !currentType.isNullOrBlank() -> currentType
-                currentAddress == DEFAULT_SYNC_CLIPBOARD_URL -> PROFILE_SYNC_CLIPBOARD
-                currentAddress == DEFAULT_ONE_CLIP_URL -> PROFILE_ONE_CLIP
-                currentAddress == DEFAULT_CLIP_CASCADE_URL -> PROFILE_CLIP_CASCADE
+                rawAddress.equals(LEGACY_SYNC_CLIPBOARD_URL, ignoreCase = true) -> PROFILE_SYNC_CLIPBOARD
+                rawAddress.equals(LEGACY_ONE_CLIP_URL, ignoreCase = true) -> PROFILE_ONE_CLIP
+                rawAddress.equals(LEGACY_CLIP_CASCADE_URL, ignoreCase = true) -> PROFILE_CLIP_CASCADE
                 currentAddress.isBlank() -> PROFILE_SYNC_CLIPBOARD
                 else -> PROFILE_CUSTOM
             }
@@ -336,16 +349,17 @@ class SettingsActivity : AppCompatActivity() {
             }
             val usernameKey = profileUsernameKey(resolvedType)
             val passwordKey = profilePasswordKey(resolvedType)
-            val storedUsername = usernameKey?.let { prefs.getString(it, null) }
-            val storedPassword = passwordKey?.let { prefs.getString(it, null) }
+            val storedUsername = usernameKey?.let { secret.getString(it, null) }
+            val storedPassword = passwordKey?.let { secret.getString(it, null) }
             if (storedUsername.isNullOrBlank() && !currentUsername.isNullOrBlank()) {
-                usernameKey?.let { editor.putString(it, currentUsername) }
+                usernameKey?.let { secretEditor.putString(it, currentUsername) }
             }
             if (storedPassword.isNullOrBlank() && !currentPassword.isNullOrBlank()) {
-                passwordKey?.let { editor.putString(it, currentPassword) }
+                passwordKey?.let { secretEditor.putString(it, currentPassword) }
             }
-            editor.putString("username", storedUsernameForProfile(prefs, resolvedType))
-            editor.putString("password", storedPasswordForProfile(prefs, resolvedType))
+            secretEditor.putString("username", storedUsernameForProfile(secret, resolvedType))
+            secretEditor.putString("password", storedPasswordForProfile(secret, resolvedType))
+            secretEditor.apply()
             editor.apply()
         }
 
@@ -483,17 +497,20 @@ class SettingsActivity : AppCompatActivity() {
                     val customAlias = customAliasEdit.text?.toString()?.trim().orEmpty()
                     val serverAddress = serverAddressEdit.text?.toString()?.trim().orEmpty()
 
+                    val secret = secretPrefs ?: return@setPositiveButton
+                    val secretEditor = secret.edit()
+                    saveActiveCredentialsForProfile(secretEditor, secret, currentType)
+                    secretEditor
+                        .putString("username", storedUsernameForProfile(secret, selectedProfile.key))
+                        .putString("password", storedPasswordForProfile(secret, selectedProfile.key))
+                        .apply()
+
                     prefs.edit()
-                        .apply {
-                            saveActiveCredentialsForProfile(this, prefs, currentType)
-                        }
                         .putString(SERVER_PROFILE_TYPE_KEY, selectedProfile.key)
                         .putString(SERVER_PROFILE_CUSTOM_ALIAS_KEY, customAlias)
                         .putString(SERVER_ADDRESS_KEY, serverAddress)
                         .apply {
                             profileAddressKey(selectedProfile.key)?.let { putString(it, serverAddress) }
-                            putString("username", storedUsernameForProfile(prefs, selectedProfile.key))
-                            putString("password", storedPasswordForProfile(prefs, selectedProfile.key))
                         }
                         .apply()
 
@@ -515,7 +532,7 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 profile.label
             }
-            val address = prefs.getString(SERVER_ADDRESS_KEY, "").orEmpty().trim()
+            val address = activeServerAddress(prefs, profile.key)
             preference?.summary = if (address.isBlank()) alias else "$alias\n$address"
         }
 
@@ -581,6 +598,7 @@ class SettingsActivity : AppCompatActivity() {
         private fun showSyncAccountDialog() {
             val context = requireContext()
             val prefs = preferenceManager.sharedPreferences ?: return
+            val secret = secretPrefs ?: return
             val activeProfile = prefs.getString(SERVER_PROFILE_TYPE_KEY, PROFILE_SYNC_CLIPBOARD)
                 ?: PROFILE_SYNC_CLIPBOARD
             val view = LayoutInflater.from(context).inflate(R.layout.dialog_sync_account, null)
@@ -588,9 +606,9 @@ class SettingsActivity : AppCompatActivity() {
             val passwordEdit = view.findViewById<EditText>(R.id.password_edit)
             val toggleButton = view.findViewById<ImageButton>(R.id.password_toggle_button)
 
-            usernameEdit.setText(storedUsernameForProfile(prefs, activeProfile))
+            usernameEdit.setText(storedUsernameForProfile(secret, activeProfile))
             usernameEdit.setSelection(usernameEdit.text?.length ?: 0)
-            passwordEdit.setText(storedPasswordForProfile(prefs, activeProfile))
+            passwordEdit.setText(storedPasswordForProfile(secret, activeProfile))
             passwordEdit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             passwordEdit.transformationMethod = PasswordTransformationMethod.getInstance()
             passwordEdit.setSelection(passwordEdit.text?.length ?: 0)
@@ -624,7 +642,7 @@ class SettingsActivity : AppCompatActivity() {
                 .setPositiveButton(android.R.string.ok) { _, _ ->
                     val newUsername = usernameEdit.text?.toString().orEmpty()
                     val newPassword = passwordEdit.text?.toString().orEmpty()
-                    prefs.edit()
+                    secret.edit()
                         .apply {
                             profileUsernameKey(activeProfile)?.let { putString(it, newUsername) }
                             profilePasswordKey(activeProfile)?.let { putString(it, newPassword) }
@@ -712,15 +730,16 @@ class SettingsActivity : AppCompatActivity() {
 
         private fun submitTestPush(dialog: AlertDialog) {
             val prefs = preferenceManager.sharedPreferences ?: return
+            val secret = secretPrefs ?: return
             val activeProfile = prefs.getString(SERVER_PROFILE_TYPE_KEY, PROFILE_SYNC_CLIPBOARD)
                 ?: PROFILE_SYNC_CLIPBOARD
-            val address = prefs.getString(SERVER_ADDRESS_KEY, "") ?: ""
-            val username = storedUsernameForProfile(prefs, activeProfile)
-            val password = storedPasswordForProfile(prefs, activeProfile)
+            val address = activeServerAddress(prefs, activeProfile)
+            val username = storedUsernameForProfile(secret, activeProfile)
+            val password = storedPasswordForProfile(secret, activeProfile)
             val backend = ServerBackend.fromProfileType(activeProfile)
 
             if (address.isBlank()) {
-                Toast.makeText(context, R.string.please_set_server_address, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, R.string.clipboard_sync_server_address_required, Toast.LENGTH_SHORT).show()
                 return
             }
 
@@ -804,7 +823,7 @@ class SettingsActivity : AppCompatActivity() {
         private fun storedAddressForProfile(prefs: SharedPreferences, profileKey: String): String {
             val addressKey = profileAddressKey(profileKey)
             val stored = if (addressKey != null) {
-                prefs.getString(addressKey, null)?.trim().orEmpty()
+                ServerTransportPolicy.effectiveAddress(prefs.getString(addressKey, null))
             } else {
                 ""
             }
@@ -828,15 +847,48 @@ class SettingsActivity : AppCompatActivity() {
 
         private fun syncCredentialPreferencesForActiveProfile() {
             val prefs = preferenceManager.sharedPreferences ?: return
+            val secret = secretPrefs ?: return
             val activeProfile = prefs.getString(SERVER_PROFILE_TYPE_KEY, PROFILE_SYNC_CLIPBOARD)
                 ?: PROFILE_SYNC_CLIPBOARD
-            val username = storedUsernameForProfile(prefs, activeProfile)
-            val password = storedPasswordForProfile(prefs, activeProfile)
-            prefs.edit()
+            val username = storedUsernameForProfile(secret, activeProfile)
+            val password = storedPasswordForProfile(secret, activeProfile)
+            secret.edit()
                 .putString("username", username)
                 .putString("password", password)
                 .apply()
             updateCredentialPreferenceSummary(username, password)
+        }
+
+        /** Credentials and clipboard state live in the private store; null only while storage is locked. */
+        private val secretPrefs: SharedPreferences?
+            get() = context?.let { ClipboardSyncPrivatePrefs.get(it) }
+
+        /** The address the sync service would use: the saved active address, else the profile's saved address. */
+        private fun activeServerAddress(prefs: SharedPreferences, activeProfile: String): String {
+            return ServerTransportPolicy.effectiveAddress(prefs.getString(SERVER_ADDRESS_KEY, null))
+                .ifBlank { storedAddressForProfile(prefs, activeProfile) }
+        }
+
+        /** Shows a non-clickable warning row at the top of the screen when the server would use plain HTTP to a non-local host. */
+        private fun updateCleartextWarning() {
+            val screen = preferenceScreen ?: return
+            val prefs = preferenceManager.sharedPreferences ?: return
+            val activeProfile = prefs.getString(SERVER_PROFILE_TYPE_KEY, PROFILE_SYNC_CLIPBOARD)
+                ?: PROFILE_SYNC_CLIPBOARD
+            val address = activeServerAddress(prefs, activeProfile)
+            val existing = findPreference<Preference>(CLEARTEXT_WARNING_KEY)
+            if (!ServerTransportPolicy.shouldWarnAboutCleartext(address)) {
+                existing?.let { screen.removePreference(it) }
+                return
+            }
+            val warning = existing ?: Preference(requireContext()).also { pref ->
+                pref.key = CLEARTEXT_WARNING_KEY
+                pref.isSelectable = false
+                pref.isIconSpaceReserved = false
+                pref.order = -1
+                screen.addPreference(pref)
+            }
+            warning.title = getString(R.string.clipboard_sync_cleartext_warning)
         }
 
         private fun updateCredentialPreferenceSummary(username: String, password: String) {
@@ -888,6 +940,7 @@ class SettingsActivity : AppCompatActivity() {
 
         private fun testConnection() {
             val prefs = preferenceManager.sharedPreferences ?: return
+            val secret = secretPrefs ?: return
             if (!isQuickSyncEnabled(prefs)) {
                 AlertDialog.Builder(requireContext())
                     .setTitle(R.string.quick_sync_required_title)
@@ -898,13 +951,13 @@ class SettingsActivity : AppCompatActivity() {
             }
             val activeProfile = prefs.getString(SERVER_PROFILE_TYPE_KEY, PROFILE_SYNC_CLIPBOARD)
                 ?: PROFILE_SYNC_CLIPBOARD
-            val address = prefs.getString(SERVER_ADDRESS_KEY, "") ?: ""
-            val username = storedUsernameForProfile(prefs, activeProfile)
-            val password = storedPasswordForProfile(prefs, activeProfile)
+            val address = activeServerAddress(prefs, activeProfile)
+            val username = storedUsernameForProfile(secret, activeProfile)
+            val password = storedPasswordForProfile(secret, activeProfile)
             val backend = ServerBackend.fromProfileType(activeProfile)
 
             if (address.isBlank()) {
-                Toast.makeText(context, R.string.please_set_server_address, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, R.string.clipboard_sync_server_address_required, Toast.LENGTH_SHORT).show()
                 return
             }
 

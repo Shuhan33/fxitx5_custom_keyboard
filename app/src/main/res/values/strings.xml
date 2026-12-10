@@ -951,4 +951,7 @@
     <string name="slei_stats_apps_range">近 30 天按输入字数排序的应用</string>
     <string name="clipboard_sensitive_auto_delete">敏感内容仅短暂保留</string>
     <string name="clipboard_sensitive_auto_delete_summary">复制后 60 秒自动删除敏感内容（已置顶的除外）</string>
+    <string name="clipboard_sync_cleartext_warning">当前服务器使用未加密的 HTTP，剪贴内容和密码可能在网络上被截获</string>
+    <string name="clipboard_sync_capture_sensitive_skipped">剪贴板内容被标记为敏感（如密码），未同步</string>
+    <string name="clipboard_sync_server_address_required">请先填写同步服务器地址</string>
 </resources>

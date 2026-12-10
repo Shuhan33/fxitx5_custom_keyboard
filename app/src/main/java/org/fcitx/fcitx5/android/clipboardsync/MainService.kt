@@ -1,5 +1,6 @@
 package org.fcitx.fcitx5.android.clipboardsync
 
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -42,6 +43,8 @@ import org.fcitx.fcitx5.android.common.PluginMessage
 import org.fcitx.fcitx5.android.common.ipc.FcitxRemoteConnection
 import org.fcitx.fcitx5.android.common.ipc.IClipboardEntryTransformer
 import org.fcitx.fcitx5.android.common.ipc.bindFcitxRemoteService
+import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager as FcitxClipboardManager
+import org.fcitx.fcitx5.android.data.clipboard.ClipboardSensitivity
 import org.fcitx.fcitx5.android.clipboardsync.ui.ClipboardSyncSettingsActivity
 import org.fcitx.fcitx5.android.clipboardsync.network.ClipCascadeClient
 import org.fcitx.fcitx5.android.clipboardsync.network.ClipCascadeClipboardData
@@ -80,9 +83,10 @@ class MainService : FcitxPluginService() {
         private const val PROFILE_ONE_CLIP = "oneclip"
         private const val PROFILE_CLIP_CASCADE = "clipcascade"
         private const val PROFILE_CUSTOM = "custom"
-        private const val DEFAULT_SYNC_CLIPBOARD_URL = "http://192.168.10.45:5033"
-        private const val DEFAULT_ONE_CLIP_URL = "http://192.168.10.45:8899"
-        private const val DEFAULT_CLIP_CASCADE_URL = "http://192.168.10.45:8080"
+        // No server address is prefilled. Sync stays off until the user enters one.
+        private const val DEFAULT_SYNC_CLIPBOARD_URL = ""
+        private const val DEFAULT_ONE_CLIP_URL = ""
+        private const val DEFAULT_CLIP_CASCADE_URL = ""
         private val CONNECTIVITY_RETRY_DELAYS_MS = longArrayOf(3_000L, 10_000L, 30_000L)
         private const val EVENT_BACKEND_HEALTH_CHECK_MS = 30_000L
         private const val EVENT_BACKEND_FALLBACK_PULL_MS = 60_000L
@@ -190,6 +194,26 @@ class MainService : FcitxPluginService() {
             context.startService(intent)
         }
 
+        /** True when the active profile has a usable server address (placeholders and blanks do not count). */
+        fun hasConfiguredServer(context: Context): Boolean {
+            val prefs = defaultSharedPreferencesOrNull(context) ?: return false
+            val profileKey = prefs.getString(SERVER_PROFILE_TYPE_KEY, PROFILE_SYNC_CLIPBOARD)
+                ?.takeIf { it.isNotBlank() }
+                ?: PROFILE_SYNC_CLIPBOARD
+            val directAddress = ServerTransportPolicy.effectiveAddress(prefs.getString(SERVER_ADDRESS_KEY, null))
+            if (directAddress.isNotEmpty()) return true
+            val profileAddressKey = when (profileKey) {
+                PROFILE_SYNC_CLIPBOARD -> SERVER_ADDRESS_SYNC_CLIPBOARD_KEY
+                PROFILE_ONE_CLIP -> SERVER_ADDRESS_ONE_CLIP_KEY
+                PROFILE_CLIP_CASCADE -> SERVER_ADDRESS_CLIP_CASCADE_KEY
+                PROFILE_CUSTOM -> SERVER_ADDRESS_CUSTOM_KEY
+                else -> null
+            }
+            return ServerTransportPolicy.effectiveAddress(
+                profileAddressKey?.let { prefs.getString(it, null) }
+            ).isNotEmpty()
+        }
+
         fun suppressRemoteClipboardContents(context: Context, contents: Collection<String>, reason: String = "suppress-remote") {
             if (contents.isEmpty()) return
             val intent = Intent(context, MainService::class.java).apply {
@@ -221,6 +245,10 @@ class MainService : FcitxPluginService() {
     }
 
     private lateinit var prefs: SharedPreferences
+    /** Credentials and clipboard-derived state. Null while credential storage is locked. */
+    private val secretPrefs: SharedPreferences?
+        get() = ClipboardSyncPrivatePrefs.get(this)
+    private var secretPrefsListenerTarget: SharedPreferences? = null
     private var connection: FcitxRemoteConnection? = null
     private var syncJob: Job? = null
     private var healthMonitorJob: Job? = null
@@ -240,6 +268,9 @@ class MainService : FcitxPluginService() {
     }
     private val powerManager by lazy {
         getSystemService(Context.POWER_SERVICE) as PowerManager
+    }
+    private val keyguardManager by lazy {
+        getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
     }
     private val screenshotClipboardWatcher by lazy {
         ScreenshotClipboardWatcher(this, clipboardManager, ::handleScreenshotClipboardUri)
@@ -337,7 +368,7 @@ class MainService : FcitxPluginService() {
         Log.d(TAG, "MainService onCreate")
         prefs = PreferenceManager.getDefaultSharedPreferences(this)
         loadPersistentSyncState()
-        lastUploadedContent = prefs.getString(PREF_LAST_SYNCED_CONTENT, null)
+        lastUploadedContent = secretPrefs?.getString(PREF_LAST_SYNCED_CONTENT, null)
         createNotificationChannelIfNeeded()
     }
 
@@ -437,8 +468,47 @@ class MainService : FcitxPluginService() {
         }
     }
 
+    private fun isDeviceLocked(): Boolean {
+        return keyguardManager?.isKeyguardLocked == true
+    }
+
+    /**
+     * Whether the current system clip is flagged sensitive (password managers set EXTRA_IS_SENSITIVE).
+     * Reads the primary clip description now. If that is unavailable, falls back to the IME clipboard
+     * history's latest entry. If neither can be determined, treats the clip as sensitive (fail closed).
+     */
+    private fun isCurrentClipboardSensitive(): Boolean {
+        val description = runCatching { clipboardManager.primaryClipDescription }.getOrNull()
+        if (description != null) {
+            return ClipboardSensitivity.isSensitive(description)
+        }
+        val latest = FcitxClipboardManager.lastEntry ?: return true
+        return latest.sensitive
+    }
+
+    /**
+     * Gate for every local-clipboard upload path. Refuses when no server is configured, the device is
+     * locked, or the current clip is flagged sensitive. Logs only lengths, never content.
+     */
+    private fun mayUploadLocalClip(origin: String, length: Int): Boolean {
+        if (currentEndpoint().address.isBlank()) {
+            Log.d(TAG, "[Push] Skip $origin: no sync server address configured")
+            return false
+        }
+        if (isDeviceLocked()) {
+            Log.d(TAG, "[Push] Skip $origin: device is locked (length=$length)")
+            return false
+        }
+        if (isCurrentClipboardSensitive()) {
+            Log.d(TAG, "[Push] Skip $origin: clip is flagged sensitive (length=$length)")
+            return false
+        }
+        return true
+    }
+
     private fun handleLocalClipboardUpdate(content: String, origin: String) {
         if (content.isBlank()) return
+        if (!mayUploadLocalClip(origin, content.length)) return
         val normalizedContent = OutgoingClipboardFilter.transform(this, connection?.remoteService, content)
         if (consumeIgnoredRemoteClipboardContent(normalizedContent)) {
             return
@@ -1100,6 +1170,10 @@ class MainService : FcitxPluginService() {
             .getOrNull()
             ?: return null
         if (clip.itemCount == 0) return null
+        if (ClipboardSensitivity.isSensitive(clip.description)) {
+            Log.d(TAG, "[Push] Skip system clip flagged sensitive by its source app")
+            return null
+        }
         val item = clip.getItemAt(0)
         item.uri?.toString()?.let { return it }
         item.text?.toString()?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -1121,12 +1195,18 @@ class MainService : FcitxPluginService() {
     private fun registerPrefsListenerIfNeeded() {
         if (prefsListenerRegistered) return
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
+        secretPrefs?.let { store ->
+            store.registerOnSharedPreferenceChangeListener(prefListener)
+            secretPrefsListenerTarget = store
+        }
         prefsListenerRegistered = true
     }
 
     private fun unregisterPrefsListenerIfNeeded() {
         if (!prefsListenerRegistered) return
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        secretPrefsListenerTarget?.unregisterOnSharedPreferenceChangeListener(prefListener)
+        secretPrefsListenerTarget = null
         prefsListenerRegistered = false
     }
 
@@ -1262,7 +1342,9 @@ class MainService : FcitxPluginService() {
 
             ACTION_START_SYNC,
             null -> {
-                if (intent?.getBooleanExtra(EXTRA_FORCE_ENABLE_SYNC, false) == true) {
+                if (intent?.getBooleanExtra(EXTRA_FORCE_ENABLE_SYNC, false) == true &&
+                    currentEndpoint().address.isNotBlank()
+                ) {
                     prefs.edit()
                         .putBoolean(PREF_QUICK_SYNC, true)
                         .putBoolean(PREF_QUICK_SYNC_UNREACHABLE, false)
@@ -1544,7 +1626,8 @@ class MainService : FcitxPluginService() {
     private fun shouldRunSyncLoops(): Boolean {
         val quickSyncEnabled = prefs.getBoolean(PREF_QUICK_SYNC, DEFAULT_QUICK_SYNC_ENABLED)
         val imeSyncActive = prefs.getBoolean(PREF_IME_SYNC_ACTIVE, false)
-        return quickSyncEnabled && imeSyncActive && isScreenInteractive()
+        return quickSyncEnabled && imeSyncActive && isScreenInteractive() &&
+            currentEndpoint().address.isNotBlank()
     }
 
     private fun isScreenInteractive(): Boolean {
@@ -1785,9 +1868,11 @@ class MainService : FcitxPluginService() {
                 prefs.edit()
                     .putString(SERVER_PROFILE_TYPE_KEY, candidate.profileKey)
                     .putString(SERVER_ADDRESS_KEY, candidate.address)
-                    .putString(PREF_USERNAME, username)
-                    .putString(PREF_PASSWORD, password)
                     .apply()
+                secretPrefs?.edit()
+                    ?.putString(PREF_USERNAME, username)
+                    ?.putString(PREF_PASSWORD, password)
+                    ?.apply()
                 return true
             }
         }
@@ -1798,9 +1883,7 @@ class MainService : FcitxPluginService() {
         val profileKey = prefs.getString(SERVER_PROFILE_TYPE_KEY, PROFILE_SYNC_CLIPBOARD)
             ?.takeIf { it.isNotBlank() }
             ?: PROFILE_SYNC_CLIPBOARD
-        val address = prefs.getString(SERVER_ADDRESS_KEY, null)
-            ?.trim()
-            .orEmpty()
+        val address = ServerTransportPolicy.effectiveAddress(prefs.getString(SERVER_ADDRESS_KEY, null))
             .ifBlank { storedAddressForProfile(profileKey) }
         return ServerEndpoint(
             profileKey = profileKey,
@@ -1846,7 +1929,7 @@ class MainService : FcitxPluginService() {
             PROFILE_CUSTOM -> SERVER_ADDRESS_CUSTOM_KEY
             else -> null
         }
-        val stored = key?.let { prefs.getString(it, null) }?.trim().orEmpty()
+        val stored = ServerTransportPolicy.effectiveAddress(key?.let { prefs.getString(it, null) })
         if (stored.isNotEmpty()) return stored
         return when (profileKey) {
             PROFILE_SYNC_CLIPBOARD -> DEFAULT_SYNC_CLIPBOARD_URL
@@ -1864,7 +1947,7 @@ class MainService : FcitxPluginService() {
             PROFILE_CUSTOM -> "username_custom"
             else -> null
         }
-        val stored = key?.let { prefs.getString(it, null) }.orEmpty()
+        val stored = key?.let { secretPrefs?.getString(it, null) }.orEmpty()
         return if (stored.isNotBlank() || profileKey == PROFILE_ONE_CLIP) {
             stored
         } else if (profileKey == PROFILE_CLIP_CASCADE || profileKey == PROFILE_SYNC_CLIPBOARD || profileKey == PROFILE_CUSTOM) {
@@ -1882,7 +1965,7 @@ class MainService : FcitxPluginService() {
             PROFILE_CUSTOM -> "password_custom"
             else -> null
         }
-        val stored = key?.let { prefs.getString(it, null) }.orEmpty()
+        val stored = key?.let { secretPrefs?.getString(it, null) }.orEmpty()
         return if (stored.isNotBlank() || profileKey == PROFILE_ONE_CLIP) {
             stored
         } else when (profileKey) {
@@ -1916,7 +1999,7 @@ class MainService : FcitxPluginService() {
 
     private fun loadPersistentSyncState() {
         pendingUploads.clear()
-        prefs.getString(PREF_PENDING_UPLOADS, null)
+        secretPrefs?.getString(PREF_PENDING_UPLOADS, null)
             ?.takeIf { it.isNotBlank() }
             ?.let { serialized ->
                 runCatching {
@@ -1929,7 +2012,7 @@ class MainService : FcitxPluginService() {
             }
 
         storedRemoteRevisions.clear()
-        prefs.getString(PREF_REMOTE_REVISIONS, null)
+        secretPrefs?.getString(PREF_REMOTE_REVISIONS, null)
             ?.takeIf { it.isNotBlank() }
             ?.let { serialized ->
                 runCatching {
@@ -1942,7 +2025,7 @@ class MainService : FcitxPluginService() {
             }
 
         suppressedRemoteClipboardContents.clear()
-        prefs.getString(PREF_SUPPRESSED_REMOTE_ITEMS, null)
+        secretPrefs?.getString(PREF_SUPPRESSED_REMOTE_ITEMS, null)
             ?.takeIf { it.isNotBlank() }
             ?.let { serialized ->
                 runCatching {
@@ -1959,7 +2042,7 @@ class MainService : FcitxPluginService() {
             }
 
         recentUploadedFiles.clear()
-        prefs.getString(PREF_RECENT_UPLOADED_FILES, null)
+        secretPrefs?.getString(PREF_RECENT_UPLOADED_FILES, null)
             ?.takeIf { it.isNotBlank() }
             ?.let { serialized ->
                 runCatching {
@@ -1974,36 +2057,36 @@ class MainService : FcitxPluginService() {
     }
 
     private fun persistPendingUploadsLocked() {
-        prefs.edit()
-            .putString(PREF_PENDING_UPLOADS, stateJson.encodeToString(pendingUploads))
-            .apply()
+        secretPrefs?.edit()
+            ?.putString(PREF_PENDING_UPLOADS, stateJson.encodeToString(pendingUploads))
+            ?.apply()
     }
 
     private fun persistRemoteRevisions() {
-        prefs.edit()
-            .putString(PREF_REMOTE_REVISIONS, stateJson.encodeToString(storedRemoteRevisions))
-            .apply()
+        secretPrefs?.edit()
+            ?.putString(PREF_REMOTE_REVISIONS, stateJson.encodeToString(storedRemoteRevisions))
+            ?.apply()
     }
 
     private fun persistSuppressedRemoteClipboardContents() {
-        prefs.edit()
-            .putString(
+        secretPrefs?.edit()
+            ?.putString(
                 PREF_SUPPRESSED_REMOTE_ITEMS,
                 stateJson.encodeToString(suppressedRemoteClipboardContents.toList())
             )
-            .apply()
+            ?.apply()
     }
 
     private fun persistRecentUploadedFiles() {
-        prefs.edit()
-            .putString(PREF_RECENT_UPLOADED_FILES, stateJson.encodeToString(recentUploadedFiles))
-            .apply()
+        secretPrefs?.edit()
+            ?.putString(PREF_RECENT_UPLOADED_FILES, stateJson.encodeToString(recentUploadedFiles))
+            ?.apply()
     }
 
     private fun persistLastSyncedContent(content: String) {
-        prefs.edit()
-            .putString(PREF_LAST_SYNCED_CONTENT, content)
-            .apply()
+        secretPrefs?.edit()
+            ?.putString(PREF_LAST_SYNCED_CONTENT, content)
+            ?.apply()
     }
 
     private suspend fun enqueuePendingUpload(content: String): Boolean {
@@ -2125,6 +2208,10 @@ class MainService : FcitxPluginService() {
         if (!force && !prefs.getBoolean(PREF_QUICK_SYNC, DEFAULT_QUICK_SYNC_ENABLED)) {
             return
         }
+        // Queued items stay queued; they are sent after unlock once a server address is configured.
+        if (isDeviceLocked() || currentEndpoint().address.isBlank()) {
+            return
+        }
         pendingUploadDrainMutex.withLock {
             while (true) {
                 val next = pendingUploadMutex.withLock {
@@ -2196,6 +2283,7 @@ class MainService : FcitxPluginService() {
 
     private fun forceUploadClipboard(content: String, origin: String) {
         if (content.isBlank()) return
+        if (!mayUploadLocalClip(origin, content.length)) return
         val normalizedContent = OutgoingClipboardFilter.transform(this, connection?.remoteService, content)
         scope.launch {
             val queued = enqueuePendingUpload(normalizedContent)

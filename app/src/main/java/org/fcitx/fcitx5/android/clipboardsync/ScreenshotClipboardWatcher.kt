@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
@@ -14,7 +15,6 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.ContextCompat
-import androidx.preference.PreferenceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,7 +45,8 @@ class ScreenshotClipboardWatcher(
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+    private val prefs: SharedPreferences?
+        get() = ClipboardSyncPrivatePrefs.get(context)
     private var registered = false
     private var startedAtSeconds = 0L
     private val handledScreenshotKeys = linkedSetOf<String>()
@@ -243,15 +244,15 @@ class ScreenshotClipboardWatcher(
             val first = handledScreenshotKeys.firstOrNull() ?: break
             handledScreenshotKeys.remove(first)
         }
-        prefs.edit()
-            .putStringSet(PREF_HANDLED_SCREENSHOTS, handledScreenshotKeys.toSet())
-            .apply()
+        prefs?.edit()
+            ?.putStringSet(PREF_HANDLED_SCREENSHOTS, handledScreenshotKeys.toSet())
+            ?.apply()
     }
 
     private fun ensureHandledKeysLoaded() {
         if (handledKeysLoaded) return
         handledScreenshotKeys.clear()
-        handledScreenshotKeys.addAll(prefs.getStringSet(PREF_HANDLED_SCREENSHOTS, emptySet()).orEmpty())
+        handledScreenshotKeys.addAll(prefs?.getStringSet(PREF_HANDLED_SCREENSHOTS, emptySet()) ?: emptySet())
         handledKeysLoaded = true
     }
 
