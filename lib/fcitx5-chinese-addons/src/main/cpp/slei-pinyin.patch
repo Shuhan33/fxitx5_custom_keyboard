@@ -12,7 +12,7 @@ index dc23706..4f9393c 100644
  if (ENABLE_DATA)
  
 diff --git a/im/pinyin/pinyin.cpp b/im/pinyin/pinyin.cpp
-index 513a8d4..f4b40ba 100644
+index 513a8d4..3e74ef8 100644
 --- a/im/pinyin/pinyin.cpp
 +++ b/im/pinyin/pinyin.cpp
 @@ -1,8 +1,14 @@
@@ -196,7 +196,7 @@ index 513a8d4..f4b40ba 100644
          auto &inputPanel = inputContext->inputPanel();
          inputPanel.setCandidateList(std::move(candidateList));
      } else {
-@@ -289,6 +410,348 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
+@@ -289,6 +410,354 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
      inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
  }
  
@@ -407,27 +407,30 @@ index 513a8d4..f4b40ba 100644
 +            } catch (const std::exception &) {
 +                continue;
 +            }
-+            const size_t index = sleiMisreadings_.size();
-+            bool indexed = false;
++            std::vector<std::pair<std::string, std::string>> wrongReadings;
 +            for (const auto &wrong : stringutils::split(fields[3], "|")) {
 +                try {
 +                    auto encoded = libime::PinyinEncoder::encodeFullPinyin(wrong);
 +                    if (encoded.empty() || encoded == correct) {
 +                        continue;
 +                    }
-+                    sleiMisreadingIndex_[std::string(encoded.begin(),
-+                                                     encoded.end())]
-+                        .push_back(index);
-+                    indexed = true;
++                    wrongReadings.emplace_back(
++                        std::string(encoded.begin(), encoded.end()), wrong);
 +                } catch (const std::exception &) {
 +                }
 +            }
-+            if (indexed) {
++            if (!wrongReadings.empty()) {
++                const size_t index = sleiMisreadings_.size();
 +                sleiMisreadings_.push_back(
 +                    {.word = fields[0],
++                     .correctPinyin = fields[1],
 +                     .reading = fields[2],
 +                     .encodedPinyin = std::string(correct.begin(),
 +                                                  correct.end())});
++                for (auto &[encoded, wrong] : wrongReadings) {
++                    sleiMisreadingIndex_[std::move(encoded)].emplace_back(
++                        index, std::move(wrong));
++                }
 +            }
 +        }
 +    } catch (const std::exception &e) {
@@ -514,10 +517,10 @@ index 513a8d4..f4b40ba 100644
 +    return results;
 +}
 +
-+std::vector<const PinyinEngine::SleiMisreading *>
++std::vector<PinyinEngine::SleiMisreadingMatch>
 +PinyinEngine::sleiLookupMisreadings(const std::string &input,
 +                                    bool shuangpin) const {
-+    std::vector<const SleiMisreading *> result;
++    std::vector<SleiMisreadingMatch> result;
 +    if (sleiMisreadingIndex_.empty()) {
 +        return result;
 +    }
@@ -526,10 +529,13 @@ index 513a8d4..f4b40ba 100644
 +        if (iter == sleiMisreadingIndex_.end()) {
 +            continue;
 +        }
-+        for (auto index : iter->second) {
++        for (const auto &[index, wrongPinyin] : iter->second) {
 +            const auto *entry = &sleiMisreadings_[index];
-+            if (std::ranges::find(result, entry) == result.end()) {
-+                result.push_back(entry);
++            if (std::ranges::none_of(result, [&](const auto &match) {
++                    return match.entry == entry &&
++                           match.wrongPinyin == wrongPinyin;
++                })) {
++                result.push_back({entry, wrongPinyin});
 +            }
 +        }
 +        if (result.size() >= 3) {
@@ -545,7 +551,7 @@ index 513a8d4..f4b40ba 100644
  #ifdef FCITX_HAS_LUA
  std::vector<std::string>
  PinyinEngine::luaCandidateTrigger(InputContext *ic,
-@@ -545,15 +1008,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -545,15 +1014,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
              selectedLength <= context.cursor()) {
              auto [hasUpper, engNess] =
                  englishNess(parsedPy, context.useShuangpin());
@@ -596,20 +602,51 @@ index 513a8d4..f4b40ba 100644
  
                  // Our hint doesn't work well with mixed case, so, always put a
                  // word as is.
-@@ -612,6 +1107,29 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -612,6 +1113,60 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
          }
          /// }}}
  
 +        /// slei: misreading hints {{{
 +        // When the whole remaining input is exactly a common misreading of a
 +        // word (xiao'mu for 酵母), offer that word right after the top
-+        // candidate, annotated with its correct reading.
-+        std::unordered_map<std::string, std::string> sleiMisreadingComments;
++        // candidate, with the corrected syllable shown inline.
++        const auto misreadingDisplayText = [](const auto &entry,
++                                              std::string_view wrongPinyin) {
++            const auto correctSyllables =
++                stringutils::split(entry.correctPinyin, "'");
++            const auto wrongSyllables = stringutils::split(wrongPinyin, "'");
++            const auto tonedSyllables = stringutils::split(entry.reading, " ");
++            const auto wordLength = utf8::lengthValidated(entry.word);
++            if (wordLength == 0 || wordLength == utf8::INVALID_LENGTH ||
++                wordLength != correctSyllables.size() ||
++                correctSyllables.size() != wrongSyllables.size() ||
++                correctSyllables.size() != tonedSyllables.size()) {
++                return entry.word + "(" + entry.reading + ")";
++            }
++
++            std::string displayText;
++            const auto characters = utf8::MakeUTF8CharRange(entry.word);
++            auto character = characters.begin();
++            for (size_t i = 0; i < correctSyllables.size(); ++i, ++character) {
++                const auto view = character.view();
++                displayText.append(view.data(), view.size());
++                if (correctSyllables[i] != wrongSyllables[i]) {
++                    displayText += "(";
++                    displayText += tonedSyllables[i];
++                    displayText += ")";
++                }
++            }
++            return displayText;
++        };
++        std::unordered_map<std::string, std::string>
++            sleiMisreadingDisplayTexts;
 +        if (*config_.sleiMisreadingHint && !pyBeforeCursor.empty()) {
-+            for (const auto *entry : sleiLookupMisreadings(
++            for (const auto &match : sleiLookupMisreadings(
 +                     pyBeforeCursor, context.useShuangpin())) {
-+                std::string comment = "读 " + entry->reading;
-+                sleiMisreadingComments.emplace(entry->word, comment);
++                const auto *entry = match.entry;
++                auto displayText =
++                    misreadingDisplayText(*entry, match.wrongPinyin);
++                sleiMisreadingDisplayTexts.emplace(entry->word, displayText);
 +                if (customCandidateMap.contains(entry->word)) {
 +                    continue;
 +                }
@@ -617,7 +654,7 @@ index 513a8d4..f4b40ba 100644
 +                    entry->word,
 +                    std::make_unique<SleiMisreadCandidateWord>(
 +                        this, entry->word, entry->encodedPinyin,
-+                        std::move(comment), pyBeforeCursor.size(),
++                        std::move(displayText), pyBeforeCursor.size(),
 +                        CandidateOrder{1, customCandidateMap.size()}));
 +            }
 +        }
@@ -626,17 +663,15 @@ index 513a8d4..f4b40ba 100644
          const auto candidateCompare = [](const auto &lhs, const auto &rhs) {
              return lhs->sortOrder() < rhs->sortOrder();
          };
-@@ -627,12 +1145,28 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -627,17 +1182,31 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
              auto candidateString = candidate.toString();
              auto iter = customCandidateMap.find(candidateString);
              CandidateOrder order{idx, customCandidateMap.size()};
 +            if (iter != customCandidateMap.end() &&
-+                sleiMisreadingComments.contains(candidateString) &&
++                sleiMisreadingDisplayTexts.contains(candidateString) &&
 +                dynamic_cast<PinyinCandidateWord *>(iter->second.get())) {
-+                // slei: an earlier pinyin candidate with the same text already
-+                // took the misreading slot. Keep this one as a plain
-+                // candidate instead of replacing (and destroying) that one,
-+                // which candidateSet still points to.
++                // Keep the regular candidate separate so candidateSet can
++                // retain its pointer while the custom map entry is replaced.
 +                iter = customCandidateMap.end();
 +            }
              if (iter != customCandidateMap.end()) {
@@ -656,22 +691,37 @@ index 513a8d4..f4b40ba 100644
              }
              auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(
                  this, inputContext, Text(std::move(candidateString)),
-@@ -654,6 +1188,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+                 candidate.sentence().back()->to()->index(), idx, order);
+-            candidateSet[pinyinCandidate->text().toString()].push_back(
++            candidateSet[pinyinCandidate->plainText()].push_back(
+                 pinyinCandidate.get());
+             if (iter != customCandidateMap.end()) {
+                 if (dynamic_cast<CustomPhraseCandidateWord *>(
+@@ -654,6 +1223,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                  candidate->setPinyinInComment();
              }
          }
-+        for (const auto &[word, comment] : sleiMisreadingComments) {
++        for (const auto &[word, displayText] : sleiMisreadingDisplayTexts) {
 +            if (auto found = candidateSet.find(word);
 +                found != candidateSet.end()) {
 +                for (auto *candidate : found->second) {
-+                    candidate->setSleiComment(Text(comment));
++                    candidate->setMisreadingDisplayText(Text(displayText));
 +                }
 +            }
 +        }
          size_t middle = candidates.size();
          for (auto &[_, candidate] : customCandidateMap) {
              candidates.push_back(std::move(candidate));
-@@ -809,6 +1351,9 @@ PinyinEngine::PinyinEngine(Instance *instance)
+@@ -670,7 +1247,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+         for (auto &candidatePtr : candidates) {
+             // Candidate pointer shall still valid here.
+             auto *candidate = candidatePtr.get();
+-            auto candidateString = candidate->text().toString();
++            auto candidateString = candidate->plainText();
+ 
+             std::vector<std::string> luaExtraCandidates;
+ #ifdef FCITX_HAS_LUA
+@@ -809,6 +1386,9 @@ PinyinEngine::PinyinEngine(Instance *instance)
          }
      } while (0);
  
@@ -681,7 +731,7 @@ index 513a8d4..f4b40ba 100644
      ime_->setScoreFilter(1);
      loadBuiltInDict();
      reloadConfig();
-@@ -1175,6 +1720,34 @@ void PinyinEngine::populateConfig() {
+@@ -1175,6 +1755,34 @@ void PinyinEngine::populateConfig() {
                                 ? libime::PinyinDictFlag::NoFlag
                                 : libime::PinyinDictFlag::Disabled);
  
@@ -716,7 +766,19 @@ index 513a8d4..f4b40ba 100644
      pyConfig_ = config_;
  }
  
-@@ -1999,6 +2572,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+@@ -1531,6 +2139,11 @@ void PinyinEngine::updateFilter(InputContext *inputContext) {
+                         return false;
+                     }
+                     auto str = candidate.text().toStringForCommit();
++                    if (const auto *pinyinCandidate =
++                            dynamic_cast<const PinyinAbstractCandidateWord *>(
++                                &candidate)) {
++                        str = pinyinCandidate->plainText();
++                    }
+                     if (auto length = utf8::lengthValidated(str);
+                         length != utf8::INVALID_LENGTH && length >= 1) {
+                         auto charRange = utf8::MakeUTF8CharRange(str);
+@@ -1999,6 +2612,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
          return;
      }
  
@@ -738,8 +800,20 @@ index 513a8d4..f4b40ba 100644
      // Small hack to debug tabbed candidate on desktop.
  #if 0
      KeyList list;
+@@ -2234,6 +2862,11 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+                 const auto &candidate =
+                     candidateList->candidate(candidateList->cursorIndex());
+                 auto str = candidate.text().toStringForCommit();
++                if (const auto *pinyinCandidate =
++                        dynamic_cast<const PinyinAbstractCandidateWord *>(
++                            &candidate)) {
++                    str = pinyinCandidate->plainText();
++                }
+                 // Validate string and length.
+                 auto len = utf8::lengthValidated(str);
+                 if (len == utf8::INVALID_LENGTH || len == 0) {
 diff --git a/im/pinyin/pinyin.h b/im/pinyin/pinyin.h
-index 5ace603..91db68f 100644
+index 5ace603..04ef502 100644
 --- a/im/pinyin/pinyin.h
 +++ b/im/pinyin/pinyin.h
 @@ -1,8 +1,13 @@
@@ -866,7 +940,7 @@ index 5ace603..91db68f 100644
      void updateUI(InputContext *inputContext);
      void updateFilter(InputContext *inputContext);
  
-@@ -503,6 +563,23 @@ private:
+@@ -503,6 +563,28 @@ private:
                    std::list<std::unique_ptr<TaskToken>> &taskTokens);
      void saveCustomPhrase();
  
@@ -878,19 +952,24 @@ index 5ace603..91db68f 100644
 +
 +    struct SleiMisreading {
 +        std::string word;
-+        std::string reading;        // correct toned reading, for the comment
++        std::string correctPinyin;  // correct toneless pinyin
++        std::string reading;        // correct toned reading, for inline display
 +        std::string encodedPinyin;  // encoded correct reading, for learning
++    };
++    struct SleiMisreadingMatch {
++        const SleiMisreading *entry;
++        std::string wrongPinyin;
 +    };
 +    void sleiLoadMisreadings();
 +    std::vector<std::string> sleiExactEncodings(const std::string &input,
 +                                                bool shuangpin) const;
-+    std::vector<const SleiMisreading *>
++    std::vector<SleiMisreadingMatch>
 +    sleiLookupMisreadings(const std::string &input, bool shuangpin) const;
 +
      Instance *instance_;
      PinyinEngineConfig config_;
      PinyinEngineConfig pyConfig_;
-@@ -522,6 +599,17 @@ private:
+@@ -522,6 +604,19 @@ private:
      std::list<std::unique_ptr<TaskToken>> persistentTask_;
      std::list<std::unique_ptr<TaskToken>> tasks_;
  
@@ -903,13 +982,15 @@ index 5ace603..91db68f 100644
 +
 +    // slei misreading table: encoded wrong reading -> entries.
 +    std::vector<SleiMisreading> sleiMisreadings_;
-+    std::unordered_map<std::string, std::vector<size_t>> sleiMisreadingIndex_;
++    std::unordered_map<std::string,
++                       std::vector<std::pair<size_t, std::string>>>
++        sleiMisreadingIndex_;
 +
      FCITX_ADDON_DEPENDENCY_LOADER(quickphrase, instance_->addonManager());
      FCITX_ADDON_DEPENDENCY_LOADER(fullwidth, instance_->addonManager());
      FCITX_ADDON_DEPENDENCY_LOADER(chttrans, instance_->addonManager());
 diff --git a/im/pinyin/pinyincandidate.cpp b/im/pinyin/pinyincandidate.cpp
-index 3faf4e6..2674df2 100644
+index 3faf4e6..b9fa8d6 100644
 --- a/im/pinyin/pinyincandidate.cpp
 +++ b/im/pinyin/pinyincandidate.cpp
 @@ -1,8 +1,11 @@
@@ -924,17 +1005,16 @@ index 3faf4e6..2674df2 100644
   */
  
  #include "pinyincandidate.h"
-@@ -269,6 +272,24 @@ void SpellCandidateWord::select(InputContext *inputContext) const {
+@@ -269,12 +272,29 @@ void SpellCandidateWord::select(InputContext *inputContext) const {
      engine_->updateUI(inputContext);
  }
  
 +SleiMisreadCandidateWord::SleiMisreadCandidateWord(
 +    PinyinEngine *engine, std::string word, std::string encodedPinyin,
-+    std::string comment, size_t selectLength, CandidateOrder order)
++    std::string displayText, size_t selectLength, CandidateOrder order)
 +    : PinyinAbstractCandidateWord(selectLength, order), engine_(engine),
 +      word_(std::move(word)), encodedPinyin_(std::move(encodedPinyin)) {
-+    setText(Text(word_));
-+    setComment(Text(std::move(comment)));
++    setText(Text(std::move(displayText)));
 +}
 +
 +void SleiMisreadCandidateWord::select(InputContext *inputContext) const {
@@ -949,8 +1029,24 @@ index 3faf4e6..2674df2 100644
  PinyinCandidateWord::PinyinCandidateWord(PinyinEngine *engine,
                                           InputContext *inputContext, Text text,
                                           size_t selectLength, size_t idx,
+                                          CandidateOrder order)
+     : PinyinAbstractCandidateWord(selectLength, order), engine_(engine),
+-      inputContext_(inputContext), idx_(idx) {
++      inputContext_(inputContext), idx_(idx), word_(text.toString()) {
+     setText(std::move(text));
+ }
+ 
+@@ -304,7 +324,7 @@ std::string PinyinCandidateWord::customPhraseString() const {
+                                    ? state->context_.size()
+                                    : state->context_.cursor();
+     if (currentSearch == candidatePyLength + selectedLength) {
+-        return text().toString();
++        return word_;
+     }
+     return "";
+ }
 diff --git a/im/pinyin/pinyincandidate.h b/im/pinyin/pinyincandidate.h
-index fb4f030..88b336b 100644
+index fb4f030..9f05984 100644
 --- a/im/pinyin/pinyincandidate.h
 +++ b/im/pinyin/pinyincandidate.h
 @@ -1,8 +1,11 @@
@@ -965,7 +1061,17 @@ index fb4f030..88b336b 100644
   */
  #ifndef _PINYIN_PINYINCANDIDATE_H_
  #define _PINYIN_PINYINCANDIDATE_H_
-@@ -194,6 +197,21 @@ private:
+@@ -80,6 +83,9 @@ public:
+     size_t selectLength() const { return selectLength_; }
+     virtual bool isPinyinCandidate() const { return false; }
+     virtual bool isCustomPhrase() const { return false; }
++    virtual std::string plainText() const {
++        return text().toStringForCommit();
++    }
+ 
+ protected:
+     const size_t selectLength_;
+@@ -194,6 +200,23 @@ private:
      std::string word_;
  };
  
@@ -974,9 +1080,11 @@ index fb4f030..88b336b 100644
 +class SleiMisreadCandidateWord : public PinyinAbstractCandidateWord {
 +public:
 +    SleiMisreadCandidateWord(PinyinEngine *engine, std::string word,
-+                             std::string encodedPinyin, std::string comment,
++                             std::string encodedPinyin,
++                             std::string displayText,
 +                             size_t selectLength, CandidateOrder order);
 +    void select(InputContext *inputContext) const override;
++    std::string plainText() const override { return word_; }
 +
 +private:
 +    PinyinEngine *engine_;
@@ -987,15 +1095,21 @@ index fb4f030..88b336b 100644
  class PinyinCandidateWord : public PinyinAbstractCandidateWord,
                              public InsertableAsCustomPhraseInterface,
                              public PinyinCandidateIndexInterface {
-@@ -212,6 +230,8 @@ public:
+@@ -212,11 +235,14 @@ public:
      void setCustomPhrase() { isCustomPhrase_ = true; }
  
      void setPinyinInComment();
-+    // slei: show the correct reading of a commonly misread word.
-+    void setSleiComment(Text comment) { setComment(std::move(comment)); }
++    void setMisreadingDisplayText(Text text) { setText(std::move(text)); }
++    std::string plainText() const override { return word_; }
  
  private:
      PinyinEngine *engine_;
+     InputContext *inputContext_;
+     size_t idx_;
++    std::string word_;
+     bool isCustomPhrase_ = false;
+ };
+ 
 diff --git a/im/pinyin/slei_misreading.txt b/im/pinyin/slei_misreading.txt
 new file mode 100644
 index 0000000..16bcf0b
