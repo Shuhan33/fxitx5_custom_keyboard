@@ -1,8 +1,21 @@
+diff --git a/im/pinyin/CMakeLists.txt b/im/pinyin/CMakeLists.txt
+index dc23706..4f9393c 100644
+--- a/im/pinyin/CMakeLists.txt
++++ b/im/pinyin/CMakeLists.txt
+@@ -29,6 +29,8 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/pinyin-addon.conf" RENAME pinyin.conf
+ 
+ install(FILES "symbols" DESTINATION "${FCITX_INSTALL_PKGDATADIR}/pinyin" COMPONENT config)
+ install(FILES "sp.dat.example" DESTINATION "${FCITX_INSTALL_PKGDATADIR}/pinyin" COMPONENT config)
++# slei: self-compiled misreading table, see the header of the file.
++install(FILES "slei_misreading.txt" DESTINATION "${FCITX_INSTALL_PKGDATADIR}/pinyin" COMPONENT config)
+ 
+ if (ENABLE_DATA)
+ 
 diff --git a/im/pinyin/pinyin.cpp b/im/pinyin/pinyin.cpp
-index 513a8d4..8543538 100644
+index 513a8d4..f4b40ba 100644
 --- a/im/pinyin/pinyin.cpp
 +++ b/im/pinyin/pinyin.cpp
-@@ -1,8 +1,12 @@
+@@ -1,8 +1,14 @@
  /*
   * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
 + * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
@@ -11,11 +24,13 @@ index 513a8d4..8543538 100644
   *
 + * Modified by Shuhan Lei on 2026-08-29 and 2026-08-30:
 + * tune English candidates, fuzzy phrases, and pinyin usability.
++ * Modified by Shuhan Lei on 2026-12-10: prediction blocklist ("不再联想"),
++ * fuzzy/correction frequency gate settings, and misreading hints.
 + *
   */
  
  #include "pinyin.h"
-@@ -100,6 +104,10 @@
+@@ -100,6 +106,10 @@
  
  namespace fcitx {
  
@@ -26,13 +41,21 @@ index 513a8d4..8543538 100644
  namespace {
  
  FCITX_DEFINE_LOG_CATEGORY(pinyin, "pinyin");
-@@ -107,9 +115,72 @@ FCITX_DEFINE_LOG_CATEGORY(pinyin, "pinyin");
+@@ -107,9 +117,119 @@ FCITX_DEFINE_LOG_CATEGORY(pinyin, "pinyin");
  #define PINYIN_DEBUG() FCITX_LOGC(pinyin, Debug)
  #define PINYIN_ERROR() FCITX_LOGC(pinyin, Error)
  
-+// slei: long-pressing a prediction offers to clear what the user history has
-+// learned about that word, so a wrongly learned prediction stops being pushed.
++// slei: long-pressing a prediction offers
++//  - "不再联想" for every Chinese prediction (model and dictionary): the pair
++//    (previous word, predicted text) goes into a persistent per-user
++//    blocklist and is filtered out of all later predictions;
++//  - "清除词频" for model predictions only: clears what the user history has
++//    learned about that word (the 1.3.3 behaviour).
++// Model predictions also come from the system language model's prediction
++// trie, so clearing history alone cannot make a prediction disappear; the
++// blocklist can.
 +constexpr int SLEI_PREDICT_FORGET = 0;
++constexpr int SLEI_PREDICT_BLOCK = 1;
 +
 +class SleiPredictActionableCandidateList : public ActionableCandidateList {
 +public:
@@ -41,13 +64,22 @@ index 513a8d4..8543538 100644
 +        : engine_(engine), inputContext_(inputContext) {}
 +
 +    bool hasAction(const CandidateWord &candidate) const override {
-+        return forgettableWord(candidate) != nullptr;
++        return predictionText(candidate) != nullptr;
 +    }
 +
 +    std::vector<CandidateAction>
 +    candidateActions(const CandidateWord &candidate) const override {
 +        std::vector<CandidateAction> result;
-+        if (forgettableWord(candidate)) {
++        if (!predictionText(candidate)) {
++            return result;
++        }
++        {
++            CandidateAction action;
++            action.setId(SLEI_PREDICT_BLOCK);
++            action.setText("不再联想");
++            result.push_back(std::move(action));
++        }
++        if (isModelPrediction(candidate)) {
 +            CandidateAction action;
 +            action.setId(SLEI_PREDICT_FORGET);
 +            action.setText("清除词频");
@@ -57,35 +89,65 @@ index 513a8d4..8543538 100644
 +    }
 +
 +    void triggerAction(const CandidateWord &candidate, int id) override {
-+        if (id != SLEI_PREDICT_FORGET) {
++        if (id != SLEI_PREDICT_FORGET && id != SLEI_PREDICT_BLOCK) {
 +            return;
 +        }
-+        const auto *word = forgettableWord(candidate);
-+        if (!word || word->empty()) {
++        const auto *text = predictionText(candidate);
++        if (!text || text->empty()) {
 +            return;
 +        }
-+        // Copy everything first: updatePredict replaces the candidate list,
-+        // which destroys this object and the candidate.
-+        const std::string forgotten = *word;
++        if (id == SLEI_PREDICT_FORGET && !isModelPrediction(candidate)) {
++            // Dictionary predictions are suffixes of the previous word;
++            // forgetting a bare suffix such as a single character would wipe
++            // unrelated history.
++            return;
++        }
++        // Copy everything first: updatePredict/sleiRemovePrediction replace
++        // the candidate list, which destroys this object and the candidate.
++        const std::string word = *text;
 +        auto *engine = engine_;
 +        auto *inputContext = inputContext_;
-+        engine->ime()->model()->history().forget(forgotten);
 +        auto *state = inputContext->propertyFor(&engine->factory());
++        std::string previous;
++        if (state->predictWords_ && !state->predictWords_->empty()) {
++            previous = state->predictWords_->back().first;
++        }
++        if (id == SLEI_PREDICT_FORGET) {
++            engine->ime()->model()->history().forget(word);
++        } else if (previous.empty()) {
++            // Without a previous word there is no context to key the block
++            // on, and blocking ("", word) would hide the word after every
++            // context-less prediction. Only drop it from the current panel.
++            engine->sleiRemovePrediction(inputContext, word);
++            return;
++        } else {
++            engine->sleiBlockPrediction(previous, word);
++        }
++        // Refresh in all cases so the word disappears immediately.
 +        if (state->predictWords_) {
 +            engine->updatePredict(inputContext);
++        } else {
++            engine->sleiRemovePrediction(inputContext, word);
 +        }
 +    }
 +
 +private:
-+    // Only model predictions are learned per word. Dictionary predictions
-+    // are suffixes of the previous word, and forgetting a bare suffix such
-+    // as a single character would wipe unrelated history.
-+    static const std::string *forgettableWord(const CandidateWord &candidate) {
++    static const std::string *predictionText(const CandidateWord &candidate) {
 +        if (const auto *predict =
 +                dynamic_cast<const PinyinPredictCandidateWord *>(&candidate)) {
 +            return &predict->word_;
 +        }
++        if (const auto *predict =
++                dynamic_cast<const PinyinPredictDictCandidateWord *>(
++                    &candidate)) {
++            return &predict->word_;
++        }
 +        return nullptr;
++    }
++
++    static bool isModelPrediction(const CandidateWord &candidate) {
++        return dynamic_cast<const PinyinPredictCandidateWord *>(&candidate) !=
++               nullptr;
 +    }
 +
 +    PinyinEngine *engine_;
@@ -100,7 +162,7 @@ index 513a8d4..8543538 100644
      if (words.empty()) {
          return nullptr;
      }
-@@ -137,6 +208,9 @@ predictCandidateList(PinyinEngine *engine, const std::vector<T> &words) {
+@@ -137,6 +257,9 @@ predictCandidateList(PinyinEngine *engine, const std::vector<T> &words) {
      if (!candidateList->empty()) {
          candidateList->setGlobalCursorIndex(0);
      }
@@ -110,25 +172,380 @@ index 513a8d4..8543538 100644
      return candidateList;
  }
  
-@@ -255,7 +329,7 @@ void PinyinEngine::initPredict(InputContext *inputContext) {
+@@ -253,9 +376,8 @@ void PinyinEngine::initPredict(InputContext *inputContext) {
  
-     auto words =
-         prediction_.predict(lmState, selected, *config_.predictionSize);
+     const auto selectPinyin = context.selectedWordsWithPinyin();
+ 
+-    auto words =
+-        prediction_.predict(lmState, selected, *config_.predictionSize);
 -    if (auto candidateList = predictCandidateList(this, words)) {
++    auto words = sleiPredict(lmState, selected);
 +    if (auto candidateList = predictCandidateList(this, inputContext, words)) {
          auto &inputPanel = inputContext->inputPanel();
          state->predictWords_ = std::move(selected);
          inputPanel.setCandidateList(std::move(candidateList));
-@@ -277,7 +351,7 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
+@@ -275,9 +397,8 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
+         state->context_.setContextWordsWithPinyin(*state->predictWords_);
+     }
      auto words =
-         prediction_.predict(ime_->model()->nullState(), *state->predictWords_,
-                             *config_.predictionSize);
+-        prediction_.predict(ime_->model()->nullState(), *state->predictWords_,
+-                            *config_.predictionSize);
 -    if (auto candidateList = predictCandidateList(this, words)) {
++        sleiPredict(ime_->model()->nullState(), *state->predictWords_);
 +    if (auto candidateList = predictCandidateList(this, inputContext, words)) {
          auto &inputPanel = inputContext->inputPanel();
          inputPanel.setCandidateList(std::move(candidateList));
      } else {
-@@ -545,15 +619,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -289,6 +410,348 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
+     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
+ }
+ 
++namespace {
++constexpr std::string_view sleiPredictBlockFile =
++    "pinyin/slei_predict_block.txt";
++constexpr std::string_view sleiMisreadingFile = "pinyin/slei_misreading.txt";
++
++std::string sleiPredictBlockKey(const std::string &previous,
++                                const std::string &word) {
++    return previous + '\t' + word;
++}
++
++bool sleiValidBlockField(const std::string &value) {
++    return value.find_first_of("\t\r\n") == std::string::npos;
++}
++} // namespace
++
++std::vector<std::pair<std::string, libime::PinyinPredictionSource>>
++PinyinEngine::sleiPredict(
++    const libime::State &state,
++    const std::vector<libime::HistoryBigram::WordWithCode> &sentence) {
++    const auto wanted = static_cast<size_t>(*config_.predictionSize);
++    const std::string previous = sentence.empty() ? "" : sentence.back().first;
++    auto blocked = sleiPredictBlock_.find(previous);
++    if (blocked == sleiPredictBlock_.end() || blocked->second.empty()) {
++        return prediction_.predict(state, sentence, wanted);
++    }
++    // Ask for a few more so filtering does not shrink the list. maxSize 0
++    // means "no limit" in libime, keep it that way.
++    const size_t extra = std::min<size_t>(blocked->second.size(), 16);
++    auto words =
++        prediction_.predict(state, sentence, wanted ? wanted + extra : 0);
++    std::erase_if(words, [&blocked](const auto &item) {
++        return blocked->second.contains(item.first);
++    });
++    if (wanted && words.size() > wanted) {
++        words.resize(wanted);
++    }
++    return words;
++}
++
++bool PinyinEngine::sleiIsPredictionBlocked(const std::string &previous,
++                                           const std::string &word) const {
++    auto iter = sleiPredictBlock_.find(previous);
++    return iter != sleiPredictBlock_.end() && iter->second.contains(word);
++}
++
++void PinyinEngine::sleiBlockPrediction(const std::string &previous,
++                                       const std::string &word) {
++    if (word.empty() || previous.empty() || !sleiValidBlockField(previous) ||
++        !sleiValidBlockField(word)) {
++        return;
++    }
++    if (!sleiPredictBlock_[previous].insert(word).second) {
++        return;
++    }
++    sleiPredictBlockOrder_.emplace_back(previous, word);
++    while (sleiPredictBlockOrder_.size() > sleiPredictBlockLimit) {
++        const auto &[oldPrevious, oldWord] = sleiPredictBlockOrder_.front();
++        if (auto iter = sleiPredictBlock_.find(oldPrevious);
++            iter != sleiPredictBlock_.end()) {
++            iter->second.erase(oldWord);
++            if (iter->second.empty()) {
++                sleiPredictBlock_.erase(iter);
++            }
++        }
++        sleiPredictBlockOrder_.pop_front();
++    }
++    sleiSavePredictBlock();
++}
++
++void PinyinEngine::sleiLoadPredictBlock() {
++    sleiPredictBlock_.clear();
++    sleiPredictBlockOrder_.clear();
++    auto file = StandardPaths::global().open(StandardPathsType::PkgData,
++                                             sleiPredictBlockFile,
++                                             StandardPathsMode::User);
++    if (!file.isValid()) {
++        return;
++    }
++    try {
++        IFDStreamBuf buffer(file.fd());
++        std::istream in(&buffer);
++        std::string line;
++        while (std::getline(in, line)) {
++            if (!line.empty() && line.back() == '\r') {
++                line.pop_back();
++            }
++            if (line.empty() || line.front() == '#') {
++                continue;
++            }
++            const auto tab = line.find('\t');
++            if (tab == std::string::npos) {
++                continue;
++            }
++            std::string previous = line.substr(0, tab);
++            std::string word = line.substr(tab + 1);
++            if (previous.empty() || word.empty() ||
++                !sleiValidBlockField(word)) {
++                continue;
++            }
++            if (sleiPredictBlock_[previous].insert(word).second) {
++                sleiPredictBlockOrder_.emplace_back(std::move(previous),
++                                                    std::move(word));
++            }
++        }
++    } catch (const std::exception &e) {
++        PINYIN_ERROR() << "Failed to load prediction blocklist: " << e.what();
++    }
++    while (sleiPredictBlockOrder_.size() > sleiPredictBlockLimit) {
++        const auto &[oldPrevious, oldWord] = sleiPredictBlockOrder_.front();
++        if (auto iter = sleiPredictBlock_.find(oldPrevious);
++            iter != sleiPredictBlock_.end()) {
++            iter->second.erase(oldWord);
++            if (iter->second.empty()) {
++                sleiPredictBlock_.erase(iter);
++            }
++        }
++        sleiPredictBlockOrder_.pop_front();
++    }
++}
++
++void PinyinEngine::sleiSavePredictBlock() const {
++    const bool saved = StandardPaths::global().safeSave(
++        StandardPathsType::PkgData, sleiPredictBlockFile, [this](int fd) {
++            OFDStreamBuf buffer(fd);
++            std::ostream out(&buffer);
++            out << "# slei prediction blocklist v1: previous word<TAB>"
++                   "blocked prediction\n";
++            for (const auto &[previous, word] : sleiPredictBlockOrder_) {
++                out << previous << '\t' << word << '\n';
++            }
++            return static_cast<bool>(out);
++        });
++    if (!saved) {
++        // Never log the entries themselves: they are typed text.
++        PINYIN_ERROR()
++            << "Failed to save prediction blocklist pinyin/slei_predict_block.txt";
++    }
++}
++
++void PinyinEngine::sleiRemovePrediction(InputContext *inputContext,
++                                        const std::string &word) {
++    auto &inputPanel = inputContext->inputPanel();
++    std::vector<std::pair<std::string, libime::PinyinPredictionSource>> rest;
++    // Copy the remaining entries before the old list is replaced.
++    if (auto list = inputPanel.candidateList()) {
++        if (const auto *bulk = list->toBulk()) {
++            for (int i = 0, total = bulk->totalSize(); i < total; i++) {
++                const auto &candidate = bulk->candidateFromAll(i);
++                if (const auto *model =
++                        dynamic_cast<const PinyinPredictCandidateWord *>(
++                            &candidate)) {
++                    if (model->word_ != word) {
++                        rest.emplace_back(model->word_,
++                                          libime::PinyinPredictionSource::Model);
++                    }
++                } else if (const auto *dict = dynamic_cast<
++                               const PinyinPredictDictCandidateWord *>(
++                               &candidate)) {
++                    if (dict->word_ != word) {
++                        rest.emplace_back(
++                            dict->word_,
++                            libime::PinyinPredictionSource::Dictionary);
++                    }
++                }
++            }
++        }
++    }
++    if (auto candidateList = predictCandidateList(this, inputContext, rest)) {
++        inputPanel.setCandidateList(std::move(candidateList));
++    } else {
++        inputPanel.setCandidateList(nullptr);
++    }
++    inputContext->updatePreedit();
++    inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
++}
++
++void PinyinEngine::sleiLoadMisreadings() {
++    sleiMisreadings_.clear();
++    sleiMisreadingIndex_.clear();
++    auto file = StandardPaths::global().open(StandardPathsType::PkgData,
++                                             sleiMisreadingFile);
++    if (!file.isValid()) {
++        return;
++    }
++    try {
++        IFDStreamBuf buffer(file.fd());
++        std::istream in(&buffer);
++        std::string line;
++        while (std::getline(in, line)) {
++            if (!line.empty() && line.back() == '\r') {
++                line.pop_back();
++            }
++            if (line.empty() || line.front() == '#') {
++                continue;
++            }
++            // word<TAB>correct pinyin<TAB>correct toned reading<TAB>wrong|wrong
++            auto fields = stringutils::split(line, "\t",
++                                             stringutils::SplitBehavior::KeepEmpty);
++            if (fields.size() != 4 || fields[0].empty() || fields[2].empty()) {
++                continue;
++            }
++            std::vector<char> correct;
++            try {
++                correct = libime::PinyinEncoder::encodeFullPinyin(fields[1]);
++            } catch (const std::exception &) {
++                continue;
++            }
++            const size_t index = sleiMisreadings_.size();
++            bool indexed = false;
++            for (const auto &wrong : stringutils::split(fields[3], "|")) {
++                try {
++                    auto encoded = libime::PinyinEncoder::encodeFullPinyin(wrong);
++                    if (encoded.empty() || encoded == correct) {
++                        continue;
++                    }
++                    sleiMisreadingIndex_[std::string(encoded.begin(),
++                                                     encoded.end())]
++                        .push_back(index);
++                    indexed = true;
++                } catch (const std::exception &) {
++                }
++            }
++            if (indexed) {
++                sleiMisreadings_.push_back(
++                    {.word = fields[0],
++                     .reading = fields[2],
++                     .encodedPinyin = std::string(correct.begin(),
++                                                  correct.end())});
++            }
++        }
++    } catch (const std::exception &e) {
++        PINYIN_ERROR() << "Failed to load misreading table: " << e.what();
++    }
++}
++
++std::vector<std::string>
++PinyinEngine::sleiExactEncodings(const std::string &input,
++                                 bool shuangpin) const {
++    // Enumerate the exact (no fuzzy, no correction) full-syllable readings of
++    // the whole input. Partial syllables (abbreviations) never match, so "xm"
++    // cannot trigger the 酵母 (xiao'mu) hint.
++    constexpr size_t maxResults = 16;
++    constexpr size_t maxSyllables = 8;
++    std::vector<std::string> results;
++    if (input.empty() || input.size() > 32) {
++        return results;
++    }
++    const auto spProfile = ime_->shuangpinProfile();
++    if (shuangpin && !spProfile) {
++        return results;
++    }
++    libime::SegmentGraph graph;
++    try {
++        graph = shuangpin ? libime::PinyinEncoder::parseUserShuangpin(
++                                input, *spProfile, libime::PinyinFuzzyFlag::None)
++                          : libime::PinyinEncoder::parseUserPinyin(
++                                input, libime::PinyinFuzzyFlag::None);
++    } catch (const std::exception &) {
++        return results;
++    }
++    std::string encoded;
++    std::function<void(const libime::SegmentGraphNode &, size_t)> walk =
++        [&](const libime::SegmentGraphNode &node, size_t syllables) {
++            if (results.size() >= maxResults) {
++                return;
++            }
++            if (&node == &graph.end()) {
++                if (syllables > 0) {
++                    results.push_back(encoded);
++                }
++                return;
++            }
++            for (const auto &next : node.nexts()) {
++                std::string segment(graph.segment(node, next));
++                std::erase(segment, '\'');
++                if (segment.empty()) {
++                    walk(next, syllables);
++                    continue;
++                }
++                // Shuangpin: only complete two-key syllables. A single
++                // trailing a/e/o key would otherwise read as a whole
++                // zero-initial syllable ("zg" + "e" -> zeng'e -> 憎恶).
++                if (syllables >= maxSyllables ||
++                    (shuangpin && segment.size() != 2)) {
++                    continue;
++                }
++                std::string pinyin =
++                    shuangpin ? libime::PinyinEncoder::shuangpinToPinyin(
++                                    segment, *spProfile)
++                              : segment;
++                if (pinyin.empty()) {
++                    continue;
++                }
++                std::vector<char> syllable;
++                try {
++                    syllable = libime::PinyinEncoder::encodeFullPinyin(pinyin);
++                } catch (const std::exception &) {
++                    continue;
++                }
++                // Require one complete syllable (initial + real final).
++                if (syllable.size() != 2 ||
++                    syllable[1] == static_cast<char>(libime::PinyinFinal::Invalid)) {
++                    continue;
++                }
++                const auto size = encoded.size();
++                encoded.append(syllable.begin(), syllable.end());
++                walk(next, syllables + 1);
++                encoded.resize(size);
++            }
++        };
++    walk(graph.start(), 0);
++    return results;
++}
++
++std::vector<const PinyinEngine::SleiMisreading *>
++PinyinEngine::sleiLookupMisreadings(const std::string &input,
++                                    bool shuangpin) const {
++    std::vector<const SleiMisreading *> result;
++    if (sleiMisreadingIndex_.empty()) {
++        return result;
++    }
++    for (const auto &encoded : sleiExactEncodings(input, shuangpin)) {
++        auto iter = sleiMisreadingIndex_.find(encoded);
++        if (iter == sleiMisreadingIndex_.end()) {
++            continue;
++        }
++        for (auto index : iter->second) {
++            const auto *entry = &sleiMisreadings_[index];
++            if (std::ranges::find(result, entry) == result.end()) {
++                result.push_back(entry);
++            }
++        }
++        if (result.size() >= 3) {
++            break;
++        }
++    }
++    if (result.size() > 3) {
++        result.resize(3);
++    }
++    return result;
++}
++
+ #ifdef FCITX_HAS_LUA
+ std::vector<std::string>
+ PinyinEngine::luaCandidateTrigger(InputContext *ic,
+@@ -545,15 +1008,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
              selectedLength <= context.cursor()) {
              auto [hasUpper, engNess] =
                  englishNess(parsedPy, context.useShuangpin());
@@ -179,10 +596,113 @@ index 513a8d4..8543538 100644
  
                  // Our hint doesn't work well with mixed case, so, always put a
                  // word as is.
-@@ -1175,6 +1281,16 @@ void PinyinEngine::populateConfig() {
+@@ -612,6 +1107,29 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+         }
+         /// }}}
+ 
++        /// slei: misreading hints {{{
++        // When the whole remaining input is exactly a common misreading of a
++        // word (xiao'mu for 酵母), offer that word right after the top
++        // candidate, annotated with its correct reading.
++        std::unordered_map<std::string, std::string> sleiMisreadingComments;
++        if (*config_.sleiMisreadingHint && !pyBeforeCursor.empty()) {
++            for (const auto *entry : sleiLookupMisreadings(
++                     pyBeforeCursor, context.useShuangpin())) {
++                std::string comment = "读 " + entry->reading;
++                sleiMisreadingComments.emplace(entry->word, comment);
++                if (customCandidateMap.contains(entry->word)) {
++                    continue;
++                }
++                customCandidateMap.emplace(
++                    entry->word,
++                    std::make_unique<SleiMisreadCandidateWord>(
++                        this, entry->word, entry->encodedPinyin,
++                        std::move(comment), pyBeforeCursor.size(),
++                        CandidateOrder{1, customCandidateMap.size()}));
++            }
++        }
++        /// }}}
++
+         const auto candidateCompare = [](const auto &lhs, const auto &rhs) {
+             return lhs->sortOrder() < rhs->sortOrder();
+         };
+@@ -627,12 +1145,28 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+             auto candidateString = candidate.toString();
+             auto iter = customCandidateMap.find(candidateString);
+             CandidateOrder order{idx, customCandidateMap.size()};
++            if (iter != customCandidateMap.end() &&
++                sleiMisreadingComments.contains(candidateString) &&
++                dynamic_cast<PinyinCandidateWord *>(iter->second.get())) {
++                // slei: an earlier pinyin candidate with the same text already
++                // took the misreading slot. Keep this one as a plain
++                // candidate instead of replacing (and destroying) that one,
++                // which candidateSet still points to.
++                iter = customCandidateMap.end();
++            }
+             if (iter != customCandidateMap.end()) {
+                 if (iter->second->selectLength() !=
+                     candidate.sentence().back()->to()->index()) {
+                     continue;
+                 }
+-                order = iter->second->sortOrder();
++                if (dynamic_cast<SleiMisreadCandidateWord *>(
++                        iter->second.get())) {
++                    // The correct word is reachable anyway (e.g. via fuzzy
++                    // or the dictionary); never demote it, just annotate.
++                    order = std::min(order, iter->second->sortOrder());
++                } else {
++                    order = iter->second->sortOrder();
++                }
+             }
+             auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(
+                 this, inputContext, Text(std::move(candidateString)),
+@@ -654,6 +1188,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+                 candidate->setPinyinInComment();
+             }
+         }
++        for (const auto &[word, comment] : sleiMisreadingComments) {
++            if (auto found = candidateSet.find(word);
++                found != candidateSet.end()) {
++                for (auto *candidate : found->second) {
++                    candidate->setSleiComment(Text(comment));
++                }
++            }
++        }
+         size_t middle = candidates.size();
+         for (auto &[_, candidate] : customCandidateMap) {
+             candidates.push_back(std::move(candidate));
+@@ -809,6 +1351,9 @@ PinyinEngine::PinyinEngine(Instance *instance)
+         }
+     } while (0);
+ 
++    sleiLoadPredictBlock();
++    sleiLoadMisreadings();
++
+     ime_->setScoreFilter(1);
+     loadBuiltInDict();
+     reloadConfig();
+@@ -1175,6 +1720,34 @@ void PinyinEngine::populateConfig() {
                                 ? libime::PinyinDictFlag::NoFlag
                                 : libime::PinyinDictFlag::Disabled);
  
++    {
++        libime::SleiFuzzyGateConfig gate;
++        gate.enabled = *config_.sleiFuzzyGate;
++        gate.correctionMinScore =
++            static_cast<float>(*config_.sleiCorrectionMinScore) / 10.0F;
++        gate.correctionShortMinScore =
++            static_cast<float>(*config_.sleiCorrectionShortMinScore) / 10.0F;
++        gate.fuzzyWordMinScore =
++            static_cast<float>(*config_.sleiFuzzyWordMinScore) / 10.0F;
++        gate.fuzzyCharMinScore =
++            static_cast<float>(*config_.sleiFuzzyCharMinScore) / 10.0F;
++        gate.correctionPenalty =
++            -static_cast<float>(*config_.sleiFuzzyPenalty) / 10.0F;
++        gate.fuzzyPenalty = gate.correctionPenalty;
++        ime_->setSleiFuzzyGate(gate);
++        ime_->setSleiCorrectionExactFirst(*config_.sleiCorrectionExactFirst);
++    }
++
 +    {
 +        int percent = *config_.historyWeightPercent;
 +        if (percent < 10) {
@@ -196,7 +716,7 @@ index 513a8d4..8543538 100644
      pyConfig_ = config_;
  }
  
-@@ -1999,6 +2115,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+@@ -1999,6 +2572,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
          return;
      }
  
@@ -219,10 +739,40 @@ index 513a8d4..8543538 100644
  #if 0
      KeyList list;
 diff --git a/im/pinyin/pinyin.h b/im/pinyin/pinyin.h
-index 5ace603..9bb207f 100644
+index 5ace603..91db68f 100644
 --- a/im/pinyin/pinyin.h
 +++ b/im/pinyin/pinyin.h
-@@ -166,7 +166,7 @@ FCITX_CONFIGURATION(
+@@ -1,8 +1,13 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  *
++ * Modified by Shuhan Lei on 2026-08-29, 2026-08-30 and 2026-12-10:
++ * Android defaults, history weight, fuzzy gate, prediction blocklist and
++ * misreading hints.
++ *
+  */
+ #ifndef _PINYIN_PINYIN_H_
+ #define _PINYIN_PINYIN_H_
+@@ -37,6 +42,7 @@
+ #include <fcitx/inputmethodengine.h>
+ #include <fcitx/instance.h>
+ #include <fcitx/text.h>
++#include <deque>
+ #include <filesystem>
+ #include <future>
+ #include <libime/core/historybigram.h>
+@@ -49,6 +55,7 @@
+ #include <regex>
+ #include <string>
+ #include <string_view>
++#include <unordered_map>
+ #include <unordered_set>
+ #include <utility>
+ #include <vector>
+@@ -166,7 +173,7 @@ FCITX_CONFIGURATION(
          ShuangpinProfileEnum,
          OptionalHideInDescriptionBase<ShuangpinProfileEnumI18NAnnotation>>
          shuangpinProfile{this, "ShuangpinProfile", _("Shuangpin Profile"),
@@ -231,7 +781,7 @@ index 5ace603..9bb207f 100644
      OptionWithAnnotation<bool, OptionalHideInDescription> showShuangpinMode{
          this, "ShowShuangpinMode", _("Show current shuangpin mode"), true};
      Option<int, IntConstrain> pageSize{
-@@ -176,7 +176,7 @@ FCITX_CONFIGURATION(
+@@ -176,7 +183,7 @@ FCITX_CONFIGURATION(
      Option<bool> symbolsEnabled{this, "SymbolsEnabled",
                                  _("Show symbol candidates"), true};
      Option<bool> chaiziEnabled{this, "ChaiziEnabled",
@@ -240,7 +790,7 @@ index 5ace603..9bb207f 100644
      Option<bool> extBEnabled{
          this, "ExtBEnabled",
          _("Enable more Characters after Unicode CJK Extension B"),
-@@ -185,7 +185,7 @@ FCITX_CONFIGURATION(
+@@ -185,7 +192,7 @@ FCITX_CONFIGURATION(
          this, "StrokeCandidateEnabled",
          _("Show stroke candidates when typing with h(一), s(丨), p(丿), n(㇏), "
            "z(𠃍)"),
@@ -249,7 +799,7 @@ index 5ace603..9bb207f 100644
      OptionWithAnnotation<bool, OptionalHideInDescription> cloudPinyinEnabled{
          this, "CloudPinyinEnabled", _("Enable Cloud Pinyin"), false};
      OptionalHiddenSubConfigOption cloudpinyin{
-@@ -213,6 +213,10 @@ FCITX_CONFIGURATION(
+@@ -213,6 +220,48 @@ FCITX_CONFIGURATION(
          this, "PinyinInPreedit", _("Show complete pinyin in preedit"), false};
      Option<bool> predictionEnabled{this, "Prediction", _("Enable Prediction"),
                                     isAndroid()};
@@ -257,6 +807,496 @@ index 5ace603..9bb207f 100644
 +        historyWeightPercent{this, "HistoryWeightPercent",
 +                             _("User history weight cap"), 45,
 +                             IntConstrain(10, 90)};
++    // slei fuzzy gate (hidden). Scores are log10 unigram probabilities in
++    // tenths, e.g. -50 means -5.0; see libime::SleiFuzzyGateConfig.
++    Option<bool, NoConstrain<bool>, DefaultMarshaller<bool>, HideInDescription>
++        sleiFuzzyGate{this, "SleiFuzzyGate",
++                      _("Only allow frequent words for fuzzy and corrected "
++                        "pinyin"),
++                      true};
++    Option<int, IntConstrain, DefaultMarshaller<int>, HideInDescription>
++        sleiCorrectionMinScore{this, "SleiCorrectionMinScore",
++                               _("Minimum score of a corrected word"), -50,
++                               IntConstrain(-80, 0)};
++    Option<int, IntConstrain, DefaultMarshaller<int>, HideInDescription>
++        sleiCorrectionShortMinScore{
++            this, "SleiCorrectionShortMinScore",
++            _("Minimum score of a corrected word in a short input"), -45,
++            IntConstrain(-80, 0)};
++    Option<int, IntConstrain, DefaultMarshaller<int>, HideInDescription>
++        sleiFuzzyWordMinScore{this, "SleiFuzzyWordMinScore",
++                              _("Minimum score of a fuzzy word"), -55,
++                              IntConstrain(-80, 0)};
++    Option<int, IntConstrain, DefaultMarshaller<int>, HideInDescription>
++        sleiFuzzyCharMinScore{this, "SleiFuzzyCharMinScore",
++                              _("Minimum score of a fuzzy character"), -35,
++                              IntConstrain(-80, 0)};
++    Option<int, IntConstrain, DefaultMarshaller<int>, HideInDescription>
++        sleiFuzzyPenalty{this, "SleiFuzzyPenalty",
++                         _("Extra penalty for both layout-corrected and "
++                           "phonetic-fuzzy words"),
++                         10,
++                         IntConstrain(0, 50)};
++    Option<bool, NoConstrain<bool>, DefaultMarshaller<bool>, HideInDescription>
++        sleiCorrectionExactFirst{
++            this, "SleiCorrectionExactFirst",
++            _("Keep the exactly typed reading before corrected candidates"),
++            true};
++    Option<bool, NoConstrain<bool>, DefaultMarshaller<bool>, HideInDescription>
++        sleiMisreadingHint{this, "SleiMisreadingHint",
++                           _("Suggest words for common misreadings"), true};
      OptionWithAnnotation<bool, ToolTipAnnotation> keepCurrentContext{
          this,
          "KeepCurrentContext",
+@@ -441,6 +490,17 @@ public:
+     void initPredict(InputContext *inputContext);
+     void updatePredict(InputContext *inputContext);
+ 
++    // slei: per-user prediction blocklist ("不再联想"). Entries are keyed by
++    // the previous committed word and the predicted text.
++    bool sleiIsPredictionBlocked(const std::string &previous,
++                                 const std::string &word) const;
++    void sleiBlockPrediction(const std::string &previous,
++                             const std::string &word);
++    // Remove one prediction from the panel when there is no prediction
++    // context to re-run prediction with.
++    void sleiRemovePrediction(InputContext *inputContext,
++                              const std::string &word);
++
+     void updateUI(InputContext *inputContext);
+     void updateFilter(InputContext *inputContext);
+ 
+@@ -503,6 +563,23 @@ private:
+                   std::list<std::unique_ptr<TaskToken>> &taskTokens);
+     void saveCustomPhrase();
+ 
++    std::vector<std::pair<std::string, libime::PinyinPredictionSource>>
++    sleiPredict(const libime::State &state,
++                const std::vector<libime::HistoryBigram::WordWithCode> &sentence);
++    void sleiLoadPredictBlock();
++    void sleiSavePredictBlock() const;
++
++    struct SleiMisreading {
++        std::string word;
++        std::string reading;        // correct toned reading, for the comment
++        std::string encodedPinyin;  // encoded correct reading, for learning
++    };
++    void sleiLoadMisreadings();
++    std::vector<std::string> sleiExactEncodings(const std::string &input,
++                                                bool shuangpin) const;
++    std::vector<const SleiMisreading *>
++    sleiLookupMisreadings(const std::string &input, bool shuangpin) const;
++
+     Instance *instance_;
+     PinyinEngineConfig config_;
+     PinyinEngineConfig pyConfig_;
+@@ -522,6 +599,17 @@ private:
+     std::list<std::unique_ptr<TaskToken>> persistentTask_;
+     std::list<std::unique_ptr<TaskToken>> tasks_;
+ 
++    // slei prediction blocklist: previous word -> blocked predictions, plus
++    // insertion order so the file stays bounded.
++    std::unordered_map<std::string, std::unordered_set<std::string>>
++        sleiPredictBlock_;
++    std::deque<std::pair<std::string, std::string>> sleiPredictBlockOrder_;
++    static constexpr size_t sleiPredictBlockLimit = 2000;
++
++    // slei misreading table: encoded wrong reading -> entries.
++    std::vector<SleiMisreading> sleiMisreadings_;
++    std::unordered_map<std::string, std::vector<size_t>> sleiMisreadingIndex_;
++
+     FCITX_ADDON_DEPENDENCY_LOADER(quickphrase, instance_->addonManager());
+     FCITX_ADDON_DEPENDENCY_LOADER(fullwidth, instance_->addonManager());
+     FCITX_ADDON_DEPENDENCY_LOADER(chttrans, instance_->addonManager());
+diff --git a/im/pinyin/pinyincandidate.cpp b/im/pinyin/pinyincandidate.cpp
+index 3faf4e6..2674df2 100644
+--- a/im/pinyin/pinyincandidate.cpp
++++ b/im/pinyin/pinyincandidate.cpp
+@@ -1,8 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2024-2024 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  *
++ * Modified by Shuhan Lei on 2026-12-10: misreading hint candidates.
++ *
+  */
+ 
+ #include "pinyincandidate.h"
+@@ -269,6 +272,24 @@ void SpellCandidateWord::select(InputContext *inputContext) const {
+     engine_->updateUI(inputContext);
+ }
+ 
++SleiMisreadCandidateWord::SleiMisreadCandidateWord(
++    PinyinEngine *engine, std::string word, std::string encodedPinyin,
++    std::string comment, size_t selectLength, CandidateOrder order)
++    : PinyinAbstractCandidateWord(selectLength, order), engine_(engine),
++      word_(std::move(word)), encodedPinyin_(std::move(encodedPinyin)) {
++    setText(Text(word_));
++    setComment(Text(std::move(comment)));
++}
++
++void SleiMisreadCandidateWord::select(InputContext *inputContext) const {
++    auto *state = inputContext->propertyFor(&engine_->factory());
++    auto &context = state->context_;
++    auto segmentLength = context.size() - context.selectedLength();
++    segmentLength = std::min(segmentLength, selectLength_);
++    context.selectCustom(segmentLength, word_, encodedPinyin_);
++    engine_->updateUI(inputContext);
++}
++
+ PinyinCandidateWord::PinyinCandidateWord(PinyinEngine *engine,
+                                          InputContext *inputContext, Text text,
+                                          size_t selectLength, size_t idx,
+diff --git a/im/pinyin/pinyincandidate.h b/im/pinyin/pinyincandidate.h
+index fb4f030..88b336b 100644
+--- a/im/pinyin/pinyincandidate.h
++++ b/im/pinyin/pinyincandidate.h
+@@ -1,8 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2024-2024 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  *
++ * Modified by Shuhan Lei on 2026-12-10: misreading hint candidates.
++ *
+  */
+ #ifndef _PINYIN_PINYINCANDIDATE_H_
+ #define _PINYIN_PINYINCANDIDATE_H_
+@@ -194,6 +197,21 @@ private:
+     std::string word_;
+ };
+ 
++// slei: a word offered because the input is a common misreading of it
++// (e.g. xiao'mu -> 酵母). Selecting it learns the word with its correct pinyin.
++class SleiMisreadCandidateWord : public PinyinAbstractCandidateWord {
++public:
++    SleiMisreadCandidateWord(PinyinEngine *engine, std::string word,
++                             std::string encodedPinyin, std::string comment,
++                             size_t selectLength, CandidateOrder order);
++    void select(InputContext *inputContext) const override;
++
++private:
++    PinyinEngine *engine_;
++    std::string word_;
++    std::string encodedPinyin_;
++};
++
+ class PinyinCandidateWord : public PinyinAbstractCandidateWord,
+                             public InsertableAsCustomPhraseInterface,
+                             public PinyinCandidateIndexInterface {
+@@ -212,6 +230,8 @@ public:
+     void setCustomPhrase() { isCustomPhrase_ = true; }
+ 
+     void setPinyinInComment();
++    // slei: show the correct reading of a commonly misread word.
++    void setSleiComment(Text comment) { setComment(std::move(comment)); }
+ 
+ private:
+     PinyinEngine *engine_;
+diff --git a/im/pinyin/slei_misreading.txt b/im/pinyin/slei_misreading.txt
+new file mode 100644
+index 0000000..16bcf0b
+--- /dev/null
++++ b/im/pinyin/slei_misreading.txt
+@@ -0,0 +1,298 @@
++# SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
++# SPDX-License-Identifier: LGPL-2.1-or-later
++#
++# slei misreading table, version 1 (2026-12-10)
++#
++# Provenance: self-compiled for the slei keyboard from general knowledge of
++# standard Putonghua readings (as given by mainstream dictionaries and the
++# Putonghua pronunciation standards). It was written entry by entry for this
++# project; it is NOT copied or derived from any third-party word list or input
++# method data set (in particular not from rime-ice or other GPL data).
++# Entries whose standard reading is disputed, or whose "wrong" reading is the
++# reading of another very common word, were deliberately left out. Only
++# misreadings that change a syllable are listed; tone-only mistakes cannot be
++# typed and are irrelevant to pinyin input.
++#
++# Format: UTF-8, one entry per line, four TAB-separated fields:
++#   word<TAB>correct pinyin<TAB>correct toned reading<TAB>wrong readings
++# - correct pinyin: toneless, syllables separated by ', ü written as v
++# - correct toned reading: shown to the user as a candidate comment
++# - wrong readings: toneless, syllables separated by ', alternatives by |
++# Lines starting with # are comments. The engine matches the whole remaining
++# input against the wrong readings (complete syllables only, no fuzzy).
++酵母	jiao'mu	jiào mǔ	xiao'mu
++酝酿	yun'niang	yùn niàng	wen'niang|yun'rang
++粗犷	cu'guang	cū guǎng	cu'kuang
++角色	jue'se	jué sè	jiao'se
++角逐	jue'zhu	jué zhú	jiao'zhu
++主角	zhu'jue	zhǔ jué	zhu'jiao
++配角	pei'jue	pèi jué	pei'jiao
++角斗	jue'dou	jué dòu	jiao'dou
++堤防	di'fang	dī fáng	ti'fang
++提防	di'fang	dī fang	ti'fang
++莘莘学子	shen'shen'xue'zi	shēn shēn xué zǐ	xin'xin'xue'zi
++呱呱坠地	gu'gu'zhui'di	gū gū zhuì dì	gua'gua'zhui'di
++叱咤	chi'zha	chì zhà	chi'cha
++憎恶	zeng'wu	zēng wù	zeng'e|ceng'e
++刚愎自用	gang'bi'zi'yong	gāng bì zì yòng	gang'fu'zi'yong
++怙恶不悛	hu'e'bu'quan	hù è bù quān	gu'e'bu'jun|hu'e'bu'jun
++解剖	jie'pou	jiě pōu	jie'pao
++剖析	pou'xi	pōu xī	pao'xi
++剽窃	piao'qie	piāo qiè	biao'qie
++针砭	zhen'bian	zhēn biān	zhen'fa
++一蹴而就	yi'cu'er'jiu	yī cù ér jiù	yi'jiu'er'jiu
++炽热	chi're	chì rè	zhi're
++唾液	tuo'ye	tuò yè	chui'ye
++唾手可得	tuo'shou'ke'de	tuò shǒu kě dé	chui'shou'ke'de
++揠苗助长	ya'miao'zhu'zhang	yà miáo zhù zhǎng	yan'miao'zhu'zhang
++瞠目结舌	cheng'mu'jie'she	chēng mù jié shé	tang'mu'jie'she
++关卡	guan'qia	guān qiǎ	guan'ka
++卡壳	qia'ke	qiǎ ké	ka'ke|qia'qiao|ka'qiao
++怵目惊心	chu'mu'jing'xin	chù mù jīng xīn	shu'mu'jing'xin
++蹊跷	qi'qiao	qī qiāo	xi'qiao
++皈依	gui'yi	guī yī	ban'yi
++蛊惑	gu'huo	gǔ huò	chong'huo
++弄堂	long'tang	lòng táng	nong'tang
++混淆	hun'xiao	hùn xiáo	hun'yao
++酗酒	xu'jiu	xù jiǔ	xiong'jiu
++女红	nv'gong	nǚ gōng	nv'hong
++执着	zhi'zhuo	zhí zhuó	zhi'zhe
++莅临	li'lin	lì lín	wei'lin
++鳞次栉比	lin'ci'zhi'bi	lín cì zhì bǐ	lin'ci'jie'bi
++栉风沐雨	zhi'feng'mu'yu	zhì fēng mù yǔ	jie'feng'mu'yu
++自怨自艾	zi'yuan'zi'yi	zì yuàn zì yì	zi'yuan'zi'ai
++暴殄天物	bao'tian'tian'wu	bào tiǎn tiān wù	bao'zhen'tian'wu
++横亘	heng'gen	héng gèn	heng'geng
++亘古	gen'gu	gèn gǔ	geng'gu
++浸渍	jin'zi	jìn zì	jin'ze
++渎职	du'zhi	dú zhí	mai'zhi
++编纂	bian'zuan	biān zuǎn	bian'cuan
++篡改	cuan'gai	cuàn gǎi	zuan'gai
++篡位	cuan'wei	cuàn wèi	zuan'wei
++戛然而止	jia'ran'er'zhi	jiá rán ér zhǐ	ga'ran'er'zhi
++肄业	yi'ye	yì yè	si'ye
++恫吓	dong'he	dòng hè	tong'xia|dong'xia
++威吓	wei'he	wēi hè	wei'xia
++恐吓	kong'he	kǒng hè	kong'xia
++豆豉	dou'chi	dòu chǐ	dou'gu|dou'zhi
++歼灭	jian'mie	jiān miè	qian'mie
++歼击机	jian'ji'ji	jiān jī jī	qian'ji'ji
++拓片	ta'pian	tà piàn	tuo'pian
++拓本	ta'ben	tà běn	tuo'ben
++舐犊情深	shi'du'qing'shen	shì dú qíng shēn	tian'du'qing'shen
++庇护	bi'hu	bì hù	pi'hu
++庇佑	bi'you	bì yòu	pi'you
++媲美	pi'mei	pì měi	bi'mei
++粳米	jing'mi	jīng mǐ	geng'mi
++箪食壶浆	dan'si'hu'jiang	dān sì hú jiāng	dan'shi'hu'jiang
++呆板	dai'ban	dāi bǎn	ai'ban
++嗔怪	chen'guai	chēn guài	zhen'guai
++鸟瞰	niao'kan	niǎo kàn	niao'gan
++诘问	jie'wen	jié wèn	ji'wen
++佝偻	gou'lou	gōu lóu	ju'lou|gou'lv
++贿赂	hui'lu	huì lù	hui'luo|you'lu
++粘贴	zhan'tie	zhān tiē	nian'tie
++皴裂	cun'lie	cūn liè	jun'lie|qun'lie
++讣告	fu'gao	fù gào	pu'gao
++联袂	lian'mei	lián mèi	lian'jue
++分娩	fen'mian	fēn miǎn	fen'wan
++妊娠	ren'shen	rèn shēn	ren'chen
++脍炙人口	kuai'zhi'ren'kou	kuài zhì rén kǒu	hui'zhi'ren'kou|kuai'jiu'ren'kou
++信笺	xin'jian	xìn jiān	xin'qian
++心宽体胖	xin'kuan'ti'pan	xīn kuān tǐ pán	xin'kuan'ti'pang
++心广体胖	xin'guang'ti'pan	xīn guǎng tǐ pán	xin'guang'ti'pang
++自给自足	zi'ji'zi'zu	zì jǐ zì zú	zi'gei'zi'zu
++给予	ji'yu	jǐ yǔ	gei'yu
++供给	gong'ji	gōng jǐ	gong'gei
++狼藉	lang'ji	láng jí	lang'jie
++不卑不亢	bu'bei'bu'kang	bù bēi bù kàng	bu'bei'bu'hang
++引吭高歌	yin'hang'gao'ge	yǐn háng gāo gē	yin'keng'gao'ge|yin'kang'gao'ge
++吭声	keng'sheng	kēng shēng	hang'sheng
++耄耋	mao'die	mào dié	mao'zhi
++耄耋之年	mao'die'zhi'nian	mào dié zhī nián	mao'zhi'zhi'nian
++垂涎	chui'xian	chuí xián	chui'yan
++垂涎三尺	chui'xian'san'chi	chuí xián sān chǐ	chui'yan'san'chi
++偌大	ruo'da	ruò dà	nuo'da
++不啻	bu'chi	bù chì	bu'di
++掣肘	che'zhou	chè zhǒu	zhi'zhou
++风驰电掣	feng'chi'dian'che	fēng chí diàn chè	feng'chi'dian'zhi
++星宿	xing'xiu	xīng xiù	xing'su
++一宿	yi'xiu	yī xiǔ	yi'su
++拾级而上	she'ji'er'shang	shè jí ér shàng	shi'ji'er'shang
++模样	mu'yang	mú yàng	mo'yang
++模具	mu'ju	mú jù	mo'ju
++模板	mu'ban	mú bǎn	mo'ban
++一模一样	yi'mu'yi'yang	yī mú yī yàng	yi'mo'yi'yang
++复辟	fu'bi	fù bì	fu'pi
++奇葩	qi'pa	qí pā	qi'ba
++骁勇	xiao'yong	xiāo yǒng	rao'yong
++按捺	an'na	àn nà	an'nai
++龟裂	jun'lie	jūn liè	gui'lie
++单于	chan'yu	chán yú	dan'yu
++吐蕃	tu'bo	tǔ bō	tu'fan
++番禺	pan'yu	pān yú	fan'yu
++六安	lu'an	lù ān	liu'an
++蚌埠	beng'bu	bèng bù	bang'bu
++亳州	bo'zhou	bó zhōu	hao'zhou
++涪陵	fu'ling	fú líng	pei'ling
++东莞	dong'guan	dōng guǎn	dong'wan
++莞尔	wan'er	wǎn ěr	guan'er
++莞尔一笑	wan'er'yi'xiao	wǎn ěr yī xiào	guan'er'yi'xiao
++黄陂	huang'pi	huáng pí	huang'po|huang'bei
++筠连	jun'lian	jūn lián	yun'lian
++歙县	she'xian	shè xiàn	xi'xian
++盱眙	xu'yi	xū yí	yu'tai
++闵行	min'hang	mǐn háng	min'xing
++乐亭	lao'ting	lào tíng	le'ting
++万俟	mo'qi	mò qí	wan'si
++长孙	zhang'sun	zhǎng sūn	chang'sun
++澹台	tan'tai	tán tái	dan'tai
++皋陶	gao'yao	gāo yáo	gao'tao
++鸿鹄	hong'hu	hóng hú	hong'hao
++鸿鹄之志	hong'hu'zhi'zhi	hóng hú zhī zhì	hong'hao'zhi'zhi
++鹄的	gu'di	gǔ dì	hu'de
++未雨绸缪	wei'yu'chou'mou	wèi yǔ chóu móu	wei'yu'chou'miao|wei'yu'chou'miu
++一丘之貉	yi'qiu'zhi'he	yī qiū zhī hé	yi'qiu'zhi'ge
++牛皮癣	niu'pi'xuan	niú pí xuǎn	niu'pi'xian
++荨麻疹	xun'ma'zhen	xún má zhěn	qian'ma'zhen
++静谧	jing'mi	jìng mì	jing'bi
++咀嚼	ju'jue	jǔ jué	zu'jue
++倔强	jue'jiang	jué jiàng	jue'qiang
++瓦砾	wa'li	wǎ lì	wa'le|wa'yue
++谬误	miu'wu	miù wù	miao'wu
++纰漏	pi'lou	pī lòu	bi'lou
++不落窠臼	bu'luo'ke'jiu	bù luò kē jiù	bu'luo'chao'jiu|bu'luo'guo'jiu
++窠臼	ke'jiu	kē jiù	chao'jiu|guo'jiu
++戕害	qiang'hai	qiāng hài	zang'hai
++嘈杂	cao'za	cáo zá	zao'za
++塑料	su'liao	sù liào	shuo'liao
++雕塑	diao'su	diāo sù	diao'shuo
++塑造	su'zao	sù zào	shuo'zao
++窥伺	kui'si	kuī sì	kui'ci
++停泊	ting'bo	tíng bó	ting'po
++湖泊	hu'po	hú pō	hu'bo
++血泊	xue'po	xuè pō	xue'bo|xie'bo
++怆然	chuang'ran	chuàng rán	cang'ran
++悲怆	bei'chuang	bēi chuàng	bei'cang
++傀儡	kui'lei	kuǐ lěi	gui'lei
++熨帖	yu'tie	yù tiē	yun'tie
++戏谑	xi'xue	xì xuè	xi'nve
++猝不及防	cu'bu'ji'fang	cù bù jí fáng	zu'bu'ji'fang
++猝死	cu'si	cù sǐ	zu'si
++咄咄逼人	duo'duo'bi'ren	duō duō bī rén	chu'chu'bi'ren
++斡旋	wo'xuan	wò xuán	gan'xuan
++恣意	zi'yi	zì yì	ci'yi
++靓妆	jing'zhuang	jìng zhuāng	liang'zhuang
++臧否	zang'pi	zāng pǐ	zang'fou
++否极泰来	pi'ji'tai'lai	pǐ jí tài lái	fou'ji'tai'lai
++涮羊肉	shuan'yang'rou	shuàn yáng ròu	shua'yang'rou
++曝光	bao'guang	bào guāng	pu'guang
++一曝十寒	yi'pu'shi'han	yī pù shí hán	yi'bao'shi'han
++瀑布	pu'bu	pù bù	bao'bu
++刽子手	gui'zi'shou	guì zi shǒu	kuai'zi'shou|hui'zi'shou
++牟取	mou'qu	móu qǔ	mu'qu
++怂恿	song'yong	sǒng yǒng	cong'yong
++浣熊	huan'xiong	huàn xióng	wan'xiong
++犄角	ji'jiao	jī jiǎo	qi'jiao
++蛤蜊	ge'li	gé lí	ha'li
++鳜鱼	gui'yu	guì yú	jue'yu
++腈纶	jing'lun	jīng lún	qing'lun
++骨骼	gu'ge	gǔ gé	gu'luo
++粗糙	cu'cao	cū cāo	cu'zao
++薄荷	bo'he	bò he	bao'he
++赘述	zhui'shu	zhuì shù	ao'shu
++寒碜	han'chen	hán chen	han'can
++罄竹难书	qing'zhu'nan'shu	qìng zhú nán shū	sheng'zhu'nan'shu
++谙熟	an'shu	ān shú	yin'shu
++歆羡	xin'xian	xīn xiàn	yin'xian
++嫡系	di'xi	dí xì	zhai'xi
++匿名	ni'ming	nì míng	ruo'ming
++似的	shi'de	shì de	si'de
++为虎作伥	wei'hu'zuo'chang	wèi hǔ zuò chāng	wei'hu'zuo'zhang
++稽查	ji'cha	jī chá	qi'cha
++滑稽	hua'ji	huá jī	hua'qi
++汗涔涔	han'cen'cen	hàn cén cén	han'qin'qin|han'chen'chen
++祛除	qu'chu	qū chú	que'chu
++祛斑	qu'ban	qū bān	que'ban
++绥靖	sui'jing	suí jìng	tuo'jing
++吮吸	shun'xi	shǔn xī	yun'xi
++啜泣	chuo'qi	chuò qì	zhui'qi|chui'qi
++抽搐	chou'chu	chōu chù	chou'xu
++颀长	qi'chang	qí cháng	jin'chang
++恬不知耻	tian'bu'zhi'chi	tián bù zhī chǐ	gua'bu'zhi'chi
++拗口	ao'kou	ào kǒu	niu'kou
++执拗	zhi'niu	zhí niù	zhi'ao
++戍边	shu'bian	shù biān	xu'bian|rong'bian
++倾轧	qing'ya	qīng yà	qing'zha
++轧钢	zha'gang	zhá gāng	ya'gang
++嗥叫	hao'jiao	háo jiào	gao'jiao
++绚丽	xuan'li	xuàn lì	xun'li
++冗长	rong'chang	rǒng cháng	chen'chang
++叨扰	tao'rao	tāo rǎo	dao'rao
++洗涤	xi'di	xǐ dí	xi'tiao
++涤纶	di'lun	dí lún	tiao'lun
++骠骑	piao'qi	piào qí	biao'qi
++黏稠	nian'chou	nián chóu	zhan'chou
++黏液	nian'ye	nián yè	zhan'ye
++豇豆	jiang'dou	jiāng dòu	gang'dou
++擀面	gan'mian	gǎn miàn	han'mian
++擀面杖	gan'mian'zhang	gǎn miàn zhàng	han'mian'zhang
++撺掇	cuan'duo	cuān duo	cuan'chuo
++皑皑	ai'ai	ái ái	kai'kai
++白雪皑皑	bai'xue'ai'ai	bái xuě ái ái	bai'xue'kai'kai
++赊账	she'zhang	shē zhàng	yu'zhang
++讹诈	e'zha	é zhà	hua'zha
++胼胝	pian'zhi	pián zhī	bing'di
++渑池	mian'chi	miǎn chí	sheng'chi
++仡佬族	ge'lao'zu	gē lǎo zú	yi'lao'zu
++畲族	she'zu	shē zú	yu'zu
++惴惴不安	zhui'zhui'bu'an	zhuì zhuì bù ān	chuan'chuan'bu'an|duan'duan'bu'an
++一沓	yi'da	yī dá	yi'ta
++气喘吁吁	qi'chuan'xu'xu	qì chuǎn xū xū	qi'chuan'yu'yu
++长吁短叹	chang'xu'duan'tan	cháng xū duǎn tàn	chang'yu'duan'tan
++果脯	guo'fu	guǒ fǔ	guo'pu
++胸脯	xiong'pu	xiōng pú	xiong'fu
++埋怨	man'yuan	mán yuàn	mai'yuan
++哂纳	shen'na	shěn nà	xi'na
++骈文	pian'wen	pián wén	bing'wen
++鞭辟入里	bian'pi'ru'li	biān pì rù lǐ	bian'bi'ru'li
++跬步	kui'bu	kuǐ bù	gui'bu
++劲敌	jing'di	jìng dí	jin'di
++劲旅	jing'lv	jìng lǚ	jin'lv
++强劲	qiang'jing	qiáng jìng	qiang'jin
++塞翁失马	sai'weng'shi'ma	sài wēng shī mǎ	se'weng'shi'ma
++堵塞	du'se	dǔ sè	du'sai
++敷衍塞责	fu'yan'se'ze	fū yǎn sè zé	fu'yan'sai'ze
++茅塞顿开	mao'se'dun'kai	máo sè dùn kāi	mao'sai'dun'kai
++搪塞	tang'se	táng sè	tang'sai
++大腹便便	da'fu'pian'pian	dà fù pián pián	da'fu'bian'bian
++数见不鲜	shuo'jian'bu'xian	shuò jiàn bù xiān	shu'jian'bu'xian
++安步当车	an'bu'dang'che	ān bù dàng chē	an'bu'dang'ju
++好逸恶劳	hao'yi'wu'lao	hào yì wù láo	hao'yi'e'lao
++深恶痛绝	shen'wu'tong'jue	shēn wù tòng jué	shen'e'tong'jue
++厌恶	yan'wu	yàn wù	yan'e
++可恶	ke'wu	kě wù	ke'e
++便秘	bian'mi	biàn mì	bian'bi
++泌尿	mi'niao	mì niào	bi'niao
++分泌	fen'mi	fēn mì	fen'bi
++蓓蕾	bei'lei	bèi lěi	pei'lei
++挑衅	tiao'xin	tiǎo xìn	tiao'pan
++械斗	xie'dou	xiè dòu	jie'dou
++刹那	cha'na	chà nà	sha'na
++古刹	gu'cha	gǔ chà	gu'sha
++畜牧	xu'mu	xù mù	chu'mu
++牲畜	sheng'chu	shēng chù	sheng'xu
++绿林	lu'lin	lù lín	lv'lin
++鸭绿江	ya'lu'jiang	yā lù jiāng	ya'lv'jiang
++露脸	lou'lian	lòu liǎn	lu'lian
++削弱	xue'ruo	xuē ruò	xiao'ruo
++剥削	bo'xue	bō xuē	bo'xiao
++剥夺	bo'duo	bō duó	bao'duo
++薄弱	bo'ruo	bó ruò	bao'ruo
++勒索	le'suo	lè suǒ	lei'suo
++勒令	le'ling	lè lìng	lei'ling
++和稀泥	huo'xi'ni	huò xī ní	he'xi'ni
++落枕	lao'zhen	lào zhěn	luo'zhen
++落色	lao'shai	lào shǎi	luo'se
++色子	shai'zi	shǎi zi	se'zi
++掉色	diao'shai	diào shǎi	diao'se

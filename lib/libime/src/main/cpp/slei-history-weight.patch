@@ -94,3 +94,720 @@ index 64fd30c..431c5c6 100644
  }
  
  bool UserLanguageModel::isUnknown(WordIndex idx, std::string_view view) const {
+diff --git a/src/libime/pinyin/pinyincontext.cpp b/src/libime/pinyin/pinyincontext.cpp
+index ff6c69e..025b3e7 100644
+--- a/src/libime/pinyin/pinyincontext.cpp
++++ b/src/libime/pinyin/pinyincontext.cpp
+@@ -1,7 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ #include "pinyincontext.h"
+ #include <algorithm>
+@@ -144,6 +148,48 @@ bool hasCorrection(const SentenceResult &candidate) {
+         });
+ }
+ 
++// slei: a gated node is the raw-text placeholder the decoder emits when a
++// segment's first dictionary match failed the fuzzy gate (see
++// PinyinDecoder::createLatticeNodeImpl). It is never offered as a word
++// candidate of its own, and a "real" exact candidate never contains it.
++bool sleiGatedOnPath(const LatticeNode &node) {
++    const LatticeNode *pivot = &node;
++    while (pivot) {
++        if (static_cast<const PinyinLatticeNode *>(pivot)->isSleiGated()) {
++            return true;
++        }
++        pivot = pivot->prev();
++    }
++    return false;
++}
++
++// slei: an exact-reading alternative that may be moved in front of a
++// layout-corrected candidate: no correction, no phonetic fuzzy match, no
++// placeholder and no unknown word anywhere in it.
++bool sleiIsPlainExact(const SentenceResult &candidate,
++                      const LanguageModelBase *model) {
++    return std::ranges::none_of(
++        candidate.sentence(), [model](const LatticeNode *node) {
++            const auto &pinyinNode = node->as<PinyinLatticeNode>();
++            return pinyinNode.isCorrection() || pinyinNode.isSoundFuzzy() ||
++                   pinyinNode.isSleiGated() || model->isNodeUnknown(*node);
++        });
++}
++
++bool sleiIsPlainExactPath(const LatticeNode &node,
++                          const LanguageModelBase *model) {
++    const LatticeNode *pivot = &node;
++    while (pivot && pivot->prev()) {
++        const auto &pinyinNode = pivot->as<PinyinLatticeNode>();
++        if (pinyinNode.isCorrection() || pinyinNode.isSoundFuzzy() ||
++            pinyinNode.isSleiGated() || model->isNodeUnknown(*pivot)) {
++            return false;
++        }
++        pivot = pivot->prev();
++    }
++    return true;
++}
++
+ } // namespace
+ 
+ class PinyinContextPrivate : public fcitx::QPtrHolder<PinyinContext> {
+@@ -233,9 +279,36 @@ public:
+         auto start = q->selectedLength();
+         auto currentCursor = alignCursorToNextSegment();
+         // Poke best sentence from lattice, ignore nbest option for now.
++        // slei: skip paths through a gated placeholder, and apply the same
++        // exact-first rule as PinyinContext::update to corrected paths.
+         auto nodeRange = lattice_.nodes(&segs_.node(currentCursor - start));
+-        if (!nodeRange.empty()) {
+-            insertCandidate(nodeRange.front().toSentenceResult());
++        const LatticeNode *best = nullptr;
++        for (const auto &node : nodeRange) {
++            if (!sleiGatedOnPath(node)) {
++                best = &node;
++                break;
++            }
++        }
++        if (best && ime_->sleiCorrectionExactFirst() &&
++            static_cast<const PinyinLatticeNode *>(best)
++                ->anyCorrectionOnPath()) {
++            const float margin = -ime_->sleiFuzzyGate().correctionPenalty;
++            const auto *model = ime_->model();
++            for (const auto &node : nodeRange) {
++                if (&node != best && best->score() - node.score() < margin &&
++                    sleiIsPlainExactPath(node, model)) {
++                    best = &node;
++                    break;
++                }
++            }
++        }
++        if (!best && !nodeRange.empty()) {
++            // Only placeholder paths reach the cursor: offer the raw-text
++            // fallback like upstream does for invalid input.
++            best = &nodeRange.front();
++        }
++        if (best) {
++            insertCandidate(best->toSentenceResult());
+         }
+         for (const auto &candidate : candidates_) {
+             const auto &sentence = candidate.sentence();
+@@ -731,7 +804,9 @@ void PinyinContext::update() {
+                 for (const auto &latticeNode : d->lattice_.nodes(&graphNode)) {
+                     if (latticeNode.from() == bos &&
+                         !static_cast<const PinyinLatticeNode &>(latticeNode)
+-                             .isCorrection()) {
++                             .isCorrection() &&
++                        !static_cast<const PinyinLatticeNode &>(latticeNode)
++                             .isSleiGated()) {
+                         if (!d->ime_->model()->isNodeUnknown(latticeNode)) {
+                             min = std::min(latticeNode.score(), min);
+                             max = std::max(latticeNode.score(), max);
+@@ -749,7 +824,9 @@ void PinyinContext::update() {
+                 for (const auto &latticeNode : d->lattice_.nodes(&graphNode)) {
+                     if (latticeNode.from() == bos &&
+                         static_cast<const PinyinLatticeNode &>(latticeNode)
+-                            .isCorrection()) {
++                            .isCorrection() &&
++                        !static_cast<const PinyinLatticeNode &>(latticeNode)
++                             .isSleiGated()) {
+                         if ((latticeNode.score() > min &&
+                              latticeNode.score() + d->ime_->maxDistance() >
+                                  max) ||
+@@ -772,7 +849,8 @@ void PinyinContext::update() {
+                         latticeNode.score() > min &&
+                         latticeNode.score() + d->ime_->maxDistance() > max &&
+                         !static_cast<const PinyinLatticeNode &>(latticeNode)
+-                             .anyCorrectionOnPath()) {
++                             .anyCorrectionOnPath() &&
++                        !sleiGatedOnPath(latticeNode)) {
+                         d->candidates_.push_back(
+                             latticeNode.toSentenceResult(adjust));
+                     }
+@@ -831,6 +909,46 @@ void PinyinContext::update() {
+                 });
+         }
+ 
++        // slei: exact-first for layout correction. A corrected first
++        // candidate goes behind an exact-reading alternative (no correction,
++        // no phonetic fuzzy, no placeholder, only known words, at least as
++        // long) when either
++        //  - the corrected candidate is one word spanning a whole input of at
++        //    most 2 syllables (one mistyped key out of 2-4), or
++        //  - the exact alternative scores within |correction penalty| of it,
++        //    i.e. the correction only won by a small margin.
++        // So "wo ai bi" keeps 我爱你 first (爱你 is far more likely than 爱比),
++        // while a corrected word that is barely better stays second.
++        if (d->ime_->sleiCorrectionExactFirst() && !d->candidates_.empty() &&
++            hasCorrection(d->candidates_.front())) {
++            const auto &front = d->candidates_.front();
++            const auto frontLength = candidateSelectTo(front);
++            const float margin = -d->ime_->sleiFuzzyGate().correctionPenalty;
++            const auto &frontSentence = front.sentence();
++            const bool shortWholeInput =
++                frontSentence.size() == 1 &&
++                frontSentence.front()->from() == bos &&
++                frontLength == graph.size() &&
++                frontSentence.front()->as<PinyinLatticeNode>().isCorrection() &&
++                frontSentence.front()
++                        ->as<PinyinLatticeNode>()
++                        .encodedPinyin()
++                        .size() <= 4;
++            const auto *model = d->ime_->model();
++            auto exact = std::find_if(
++                std::next(d->candidates_.begin()), d->candidates_.end(),
++                [&front, frontLength, margin, shortWholeInput,
++                 model](const SentenceResult &candidate) {
++                    return candidateSelectTo(candidate) >= frontLength &&
++                           sleiIsPlainExact(candidate, model) &&
++                           (shortWholeInput ||
++                            front.score() - candidate.score() < margin);
++                });
++            if (exact != d->candidates_.end()) {
++                std::rotate(d->candidates_.begin(), exact, std::next(exact));
++            }
++        }
++
+         d->candidatesToCursorNeedUpdate_ = true;
+     }
+ 
+diff --git a/src/libime/pinyin/pinyindecoder.cpp b/src/libime/pinyin/pinyindecoder.cpp
+index f4e9352..4018438 100644
+--- a/src/libime/pinyin/pinyindecoder.cpp
++++ b/src/libime/pinyin/pinyindecoder.cpp
+@@ -1,7 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ 
+ #include "libime/pinyin/pinyindecoder.h"
+@@ -40,6 +44,20 @@ bool PinyinLatticeNode::isCorrection() const {
+     return d_ptr->isCorrection_;
+ }
+ 
++bool PinyinLatticeNode::isSoundFuzzy() const {
++    if (!d_ptr) {
++        return false;
++    }
++    return d_ptr->isSoundFuzzy_;
++}
++
++bool PinyinLatticeNode::isSleiGated() const {
++    if (!d_ptr) {
++        return false;
++    }
++    return d_ptr->sleiGated_;
++}
++
+ bool PinyinLatticeNode::anyCorrectionOnPath() const {
+     const auto *pivot = this;
+     while (pivot) {
+@@ -67,6 +85,80 @@ LatticeNode *PinyinDecoder::createLatticeNodeImpl(
+         }
+     }
+ 
++    // slei fuzzy gate. Exact-reading nodes are never touched. A node that only
++    // matches through layout correction or a phonetic fuzzy rule must be a
++    // real, reasonably frequent word; otherwise it is dropped. Example: in
++    // Xiaohe shuangpin "bg xt ng li" (泵血能力), b->v/n correction yields
++    // 正(zheng)/能(neng)/郑 + 学 + 能力. 正, 能 and 郑 are corrected single
++    // characters and are rejected, so 正学能力/能学能力/郑学能力 can no longer be
++    // assembled; a corrected two-character word such as 正学 would still need
++    // a unigram score >= correctionMinScore, which rare words do not reach.
++    const auto &gate = sleiFuzzyGate_;
++    if (gate.enabled && pinyinData &&
++        (pinyinData->isCorrection_ || pinyinData->isSoundFuzzy_)) {
++        const size_t syllables = pinyinData->encodedPinyin_.size() / 2;
++        bool accept = true;
++        float penalty = 0.0F;
++        if (pinyinData->isCorrection_) {
++            penalty = gate.correctionPenalty;
++            if (syllables < gate.correctionMinSyllables ||
++                model->isUnknown(idx, word)) {
++                accept = false;
++            } else {
++                // One mistyped key in a 1-2 syllable input is the most
++                // ambiguous case, so it needs a clearly common word.
++                const bool shortWholeInput = path.front() == &graph.start() &&
++                                             path.back() == &graph.end() &&
++                                             syllables <= 2;
++                const float minScore = shortWholeInput
++                                           ? gate.correctionShortMinScore
++                                           : gate.correctionMinScore;
++                WordNode probe(word, idx);
++                State unused;
++                accept = model->score(model->nullState(), probe, unused) >=
++                         minScore;
++            }
++        } else {
++            penalty = gate.fuzzyPenalty;
++            if (model->isUnknown(idx, word)) {
++                accept = false;
++            } else {
++                const float minScore = syllables >= 2 ? gate.fuzzyWordMinScore
++                                                      : gate.fuzzyCharMinScore;
++                WordNode probe(word, idx);
++                State unused;
++                accept = model->score(model->nullState(), probe, unused) >=
++                         minScore;
++            }
++        }
++        if (accept) {
++            cost += penalty;
++        } else if (!onlyPath) {
++            return nullptr;
++        } else {
++            // The decoder requires the first node of each (from, to) frame to
++            // exist, and the dictionary has already reported this segment as
++            // matched, so its own invalid-pinyin fallback node will not be
++            // created. Emit that fallback here instead of the rejected word:
++            // the raw input text, unknown word, no pinyin data, the same cost
++            // as upstream's invalidPinyinCost. A sentence through it shows
++            // the typed letters for that span, so the best sentence always
++            // stays full length. It is marked so it is never offered as a
++            // word candidate on its own.
++            constexpr float sleiPlaceholderCost = -100.0F;
++            // Like upstream's fallback node, never commit separators.
++            std::string text(graph.segment(*path.front(), *path.back()));
++            std::erase(text, '\'');
++            auto placeholderData =
++                std::make_unique<PinyinLatticeNodePrivate>("", false, false);
++            placeholderData->sleiGated_ = true;
++            return new PinyinLatticeNode(text, model->index(text),
++                                         std::move(path), state,
++                                         sleiPlaceholderCost,
++                                         std::move(placeholderData));
++        }
++    }
++
+     return new PinyinLatticeNode(word, idx, std::move(path), state, cost,
+                                  std::move(pinyinData));
+ }
+diff --git a/src/libime/pinyin/pinyindecoder.h b/src/libime/pinyin/pinyindecoder.h
+index 64b4123..8383fb6 100644
+--- a/src/libime/pinyin/pinyindecoder.h
++++ b/src/libime/pinyin/pinyindecoder.h
+@@ -1,11 +1,16 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ #ifndef _FCITX_LIBIME_PINYIN_PINYINDECODER_H_
+ #define _FCITX_LIBIME_PINYIN_PINYINDECODER_H_
+ 
++#include <cstddef>
+ #include <memory>
+ #include <string>
+ #include <string_view>
+@@ -30,16 +35,59 @@ public:
+     const std::string &encodedPinyin() const;
+     bool isCorrection() const;
+     bool anyCorrectionOnPath() const;
++    /// slei: matched through a phonetic fuzzy or advanced typo rule.
++    bool isSoundFuzzy() const;
++    /// slei: rejected by the fuzzy gate; must never be shown or chosen.
++    bool isSleiGated() const;
+ 
+ private:
+     std::unique_ptr<PinyinLatticeNodePrivate> d_ptr;
+ };
+ 
++/**
++ * slei: frequency gate for words that only match the input through layout
++ * correction (adjacent-key mistap) or a phonetic fuzzy rule.
++ *
++ * Scores are log10 probabilities from the language model used by the decoder
++ * (the system LM mixed with user history, so words the user has committed
++ * pass more easily). Reference points: the unknown-word floor is
++ * log10(1/6e7) ~= -7.78; very common words sit around -2.5 .. -4; rare
++ * dictionary words are usually below -6.
++ */
++struct SleiFuzzyGateConfig {
++    bool enabled = true;
++    // A corrected word must have at least this many syllables. Single
++    // characters are never accepted through correction, so no sentence can be
++    // assembled out of corrected single characters (正学能力 for bg'xt'ng'li).
++    size_t correctionMinSyllables = 2;
++    // Minimum unigram score of a corrected word.
++    float correctionMinScore = -5.0F;
++    // Stricter minimum when the corrected word spans the whole input and the
++    // input is only 1-2 syllables (one mistyped key out of 2-4 keys).
++    float correctionShortMinScore = -4.5F;
++    // Minimum unigram score of a multi-character phonetic-fuzzy word.
++    float fuzzyWordMinScore = -5.5F;
++    // Minimum unigram score of a single character matched through a phonetic
++    // fuzzy rule (only the most common characters, e.g. 是/这/知/在).
++    float fuzzyCharMinScore = -3.5F;
++    // Extra cost on top of upstream fuzzy costs (correction already costs
++    // 10 * log10(0.5) ~= -3.0, phonetic fuzzy 1 * log10(0.5) ~= -0.3 per
++    // syllable). These are added once per accepted node.
++    float correctionPenalty = -1.0F;
++    float fuzzyPenalty = -1.0F;
++};
++
+ class LIBIMEPINYIN_EXPORT PinyinDecoder : public Decoder {
+ public:
+     PinyinDecoder(const PinyinDictionary *dict, const LanguageModelBase *model)
+         : Decoder(dict, model) {}
+ 
++    /// slei: configure the fuzzy/correction gate.
++    void setSleiFuzzyGate(const SleiFuzzyGateConfig &config) {
++        sleiFuzzyGate_ = config;
++    }
++    const SleiFuzzyGateConfig &sleiFuzzyGate() const { return sleiFuzzyGate_; }
++
+ protected:
+     LatticeNode *createLatticeNodeImpl(const SegmentGraphBase &graph,
+                                        const LanguageModelBase *model,
+@@ -48,6 +96,9 @@ protected:
+                                        const State &state, float cost,
+                                        std::unique_ptr<LatticeNodeData> data,
+                                        bool onlyPath) const override;
++
++private:
++    SleiFuzzyGateConfig sleiFuzzyGate_;
+ };
+ } // namespace libime
+ 
+diff --git a/src/libime/pinyin/pinyindecoder_p.h b/src/libime/pinyin/pinyindecoder_p.h
+index 5529967..0e0e087 100644
+--- a/src/libime/pinyin/pinyindecoder_p.h
++++ b/src/libime/pinyin/pinyindecoder_p.h
+@@ -1,7 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ #ifndef _FCITX_LIBIME_PINYIN_PINYINDECODER_P_H_
+ #define _FCITX_LIBIME_PINYIN_PINYINDECODER_P_H_
+@@ -16,11 +20,20 @@ namespace libime {
+ 
+ class PinyinLatticeNodePrivate : public LatticeNodeData {
+ public:
+-    PinyinLatticeNodePrivate(std::string_view encodedPinyin, bool isCorrection)
+-        : encodedPinyin_(encodedPinyin), isCorrection_(isCorrection) {}
++    PinyinLatticeNodePrivate(std::string_view encodedPinyin, bool isCorrection,
++                             bool isSoundFuzzy = false)
++        : encodedPinyin_(encodedPinyin), isCorrection_(isCorrection),
++          isSoundFuzzy_(isSoundFuzzy) {}
+ 
+     std::string encodedPinyin_;
+     bool isCorrection_ = false;
++    // slei: matched through a user-enabled phonetic fuzzy rule (z/zh, l/n,
++    // an/ang, ...) or an advanced typo rule, rather than the exact reading.
++    bool isSoundFuzzy_ = false;
++    // slei: raw-text placeholder emitted instead of a word rejected by the
++    // fuzzy gate when the decoder needed one node for its segment (see
++    // PinyinDecoder::createLatticeNodeImpl). Never offered as a word.
++    bool sleiGated_ = false;
+ };
+ 
+ class PinyinWordNode : public WordNode {
+diff --git a/src/libime/pinyin/pinyindictionary.cpp b/src/libime/pinyin/pinyindictionary.cpp
+index 047ee3c..8e32519 100644
+--- a/src/libime/pinyin/pinyindictionary.cpp
++++ b/src/libime/pinyin/pinyindictionary.cpp
+@@ -1,7 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ 
+ #include "pinyindictionary.h"
+@@ -55,6 +59,26 @@ const size_t minimumLongWordLength = 3;
+ const float invalidPinyinCost = -100.0F;
+ const char pinyinHanziSep = '!';
+ 
++// slei: the per-position "fuzzies" counter is a size_t. Its low bits keep the
++// upstream meaning (sum of fuzzy factors, used for the cost and for detecting
++// layout correction). One extra unit at bit 20 is added for each syllable that
++// was matched through a phonetic fuzzy rule the user enabled (z/zh, c/ch,
++// s/sh, l/n, l/r, f/h, an/ang, en/eng, in/ing, ian/iang, uan/uang, u/ou, u/v)
++// or an advanced typo rule, so the lattice node can be told apart from an
++// exact-reading match. The low part never comes close to 2^20 (it is at most
++// ~10 per syllable).
++constexpr size_t sleiSoundFuzzyUnit = static_cast<size_t>(1) << 20;
++constexpr size_t sleiFuzzyCostMask = sleiSoundFuzzyUnit - 1;
++
++const PinyinFuzzyFlags sleiSoundFuzzyFlags{
++    PinyinFuzzyFlag::V_U,      PinyinFuzzyFlag::AN_ANG,
++    PinyinFuzzyFlag::EN_ENG,   PinyinFuzzyFlag::IAN_IANG,
++    PinyinFuzzyFlag::IN_ING,   PinyinFuzzyFlag::U_OU,
++    PinyinFuzzyFlag::UAN_UANG, PinyinFuzzyFlag::C_CH,
++    PinyinFuzzyFlag::F_H,      PinyinFuzzyFlag::L_N,
++    PinyinFuzzyFlag::S_SH,     PinyinFuzzyFlag::Z_ZH,
++    PinyinFuzzyFlag::L_R,      PinyinFuzzyFlag::AdvancedTypo};
++
+ constexpr uint32_t pinyinBinaryFormatMagic = 0x000fc613;
+ constexpr uint32_t pinyinBinaryFormatVersion = 0x2;
+ 
+@@ -214,6 +238,9 @@ inline void searchOneStep(
+ 
+ size_t fuzzyFactor(PinyinFuzzyFlags flags) {
+     size_t factor = 0;
++    if (flags.testAny(sleiSoundFuzzyFlags)) {
++        factor += sleiSoundFuzzyUnit;
++    }
+     if (flags.test(PinyinFuzzyFlag::Correction)) {
+         flags = flags.unset(PinyinFuzzyFlag::Correction);
+         factor += PINYIN_CORRECTION_FUZZY_FACTOR;
+@@ -446,6 +473,8 @@ void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
+         uint64_t pos;
+         size_t fuzzies;
+         std::tie(pos, fuzzies) = pr;
++        const bool isSoundFuzzy = fuzzies >= sleiSoundFuzzyUnit;
++        fuzzies &= sleiFuzzyCostMask;
+         const float extraCost = fuzzies * fuzzyCost;
+         // This is an inaccuration estimation, since fuzzies may contain real
+         // fuzzy pinyin. But since this value is 10, it is a good estimate.
+@@ -453,7 +482,8 @@ void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
+         const bool isCorrection = fuzzies >= PINYIN_CORRECTION_FUZZY_FACTOR;
+         if (matchLongWord) {
+             path.trie()->foreach(
+-                [userDict, &path, &callback, extraCost, isCorrection](
++                [userDict, &path, &callback, extraCost, isCorrection,
++                 isSoundFuzzy](
+                     PinyinTrie::value_type value, size_t len, uint64_t pos) {
+                     std::string s;
+                     s.reserve(len + (path.size() * 2));
+@@ -475,7 +505,7 @@ void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
+ 
+                         callback(encodedPinyin, hanzi,
+                                  value + extraCost + overLengthCost,
+-                                 isCorrection);
++                                 isCorrection, isSoundFuzzy);
+                     }
+                     return true;
+                 },
+@@ -488,7 +518,7 @@ void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
+             }
+ 
+             path.trie()->foreach(
+-                [&path, &callback, extraCost, isCorrection](
++                [&path, &callback, extraCost, isCorrection, isSoundFuzzy](
+                     PinyinTrie::value_type value, size_t len, uint64_t pos) {
+                     std::string s;
+                     s.reserve(len + (path.size() * 2) + 1);
+@@ -497,7 +527,7 @@ void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
+                     auto encodedPinyin = view.substr(0, path.size() * 2);
+                     auto hanzi = view.substr((path.size() * 2) + 1);
+                     callback(encodedPinyin, hanzi, value + extraCost,
+-                             isCorrection);
++                             isCorrection, isSoundFuzzy);
+                     return true;
+                 },
+                 pos);
+@@ -530,10 +560,10 @@ bool PinyinDictionaryPrivate::matchWordsForOnePath(
+ 
+     auto foundOneWord = [&path, &prevNode, &matched, &context](
+                             std::string_view encodedPinyin, WordNode &word,
+-                            float cost, bool isCorrection) {
++                            float cost, bool isCorrection, bool isSoundFuzzy) {
+         context.callback_(path.path_, word, cost,
+                           std::make_unique<PinyinLatticeNodePrivate>(
+-                              encodedPinyin, isCorrection));
++                              encodedPinyin, isCorrection, isSoundFuzzy));
+         if (path.size() == 1 &&
+             path.path_[path.path_.size() - 2] == &prevNode) {
+             matched = true;
+@@ -553,9 +583,9 @@ bool PinyinDictionaryPrivate::matchWordsForOnePath(
+             matchWordsOnTrie(
+                 q->trie(PinyinDictionary::UserDict), path, matchLongWordEnabled,
+                 [&items](std::string_view encodedPinyin, std::string_view hanzi,
+-                         float cost, bool isCorrection) {
++                         float cost, bool isCorrection, bool isSoundFuzzy) {
+                     items.emplace_back(hanzi, cost, encodedPinyin,
+-                                       isCorrection);
++                                       isCorrection, isSoundFuzzy);
+                 });
+         }
+         for (auto &item : *result) {
+@@ -564,16 +594,17 @@ bool PinyinDictionaryPrivate::matchWordsForOnePath(
+                 continue;
+             }
+             foundOneWord(item.encodedPinyin_, item.word_, item.value_,
+-                         item.isCorrection_);
++                         item.isCorrection_, item.isSoundFuzzy_);
+         }
+     } else {
+         matchWordsOnTrie(
+             q->trie(PinyinDictionary::UserDict), path, matchLongWord,
+             [&foundOneWord](std::string_view encodedPinyin,
+                             std::string_view hanzi, float cost,
+-                            bool isCorrection) {
++                            bool isCorrection, bool isSoundFuzzy) {
+                 WordNode word(hanzi, InvalidWordIndex);
+-                foundOneWord(encodedPinyin, word, cost, isCorrection);
++                foundOneWord(encodedPinyin, word, cost, isCorrection,
++                             isSoundFuzzy);
+             });
+     }
+ 
+diff --git a/src/libime/pinyin/pinyinime.cpp b/src/libime/pinyin/pinyinime.cpp
+index 7058258..edac224 100644
+--- a/src/libime/pinyin/pinyinime.cpp
++++ b/src/libime/pinyin/pinyinime.cpp
+@@ -1,7 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ #include "pinyinime.h"
+ #include <cstddef>
+@@ -57,6 +61,7 @@ public:
+     float maxDistance_ = std::numeric_limits<float>::max();
+     float minPath_ = -std::numeric_limits<float>::max();
+     PinyinPreeditMode preeditMode_ = PinyinPreeditMode::RawText;
++    bool sleiCorrectionExactFirst_ = true;
+ };
+ 
+ PinyinIME::PinyinIME(std::unique_ptr<PinyinDictionary> dict,
+@@ -102,6 +107,42 @@ const UserLanguageModel *PinyinIME::model() const {
+     return d->model_.get();
+ }
+ 
++void PinyinIME::setSleiFuzzyGate(const SleiFuzzyGateConfig &config) {
++    FCITX_D();
++    const auto &old = d->decoder_->sleiFuzzyGate();
++    if (old.enabled == config.enabled &&
++        old.correctionMinSyllables == config.correctionMinSyllables &&
++        old.correctionMinScore == config.correctionMinScore &&
++        old.correctionShortMinScore == config.correctionShortMinScore &&
++        old.fuzzyWordMinScore == config.fuzzyWordMinScore &&
++        old.fuzzyCharMinScore == config.fuzzyCharMinScore &&
++        old.correctionPenalty == config.correctionPenalty &&
++        old.fuzzyPenalty == config.fuzzyPenalty) {
++        return;
++    }
++    d->decoder_->setSleiFuzzyGate(config);
++    // Lattice nodes are cached per input; drop them so the new gate applies.
++    emit<PinyinIME::optionChanged>();
++}
++
++const SleiFuzzyGateConfig &PinyinIME::sleiFuzzyGate() const {
++    FCITX_D();
++    return d->decoder_->sleiFuzzyGate();
++}
++
++void PinyinIME::setSleiCorrectionExactFirst(bool value) {
++    FCITX_D();
++    if (d->sleiCorrectionExactFirst_ != value) {
++        d->sleiCorrectionExactFirst_ = value;
++        emit<PinyinIME::optionChanged>();
++    }
++}
++
++bool PinyinIME::sleiCorrectionExactFirst() const {
++    FCITX_D();
++    return d->sleiCorrectionExactFirst_;
++}
++
+ size_t PinyinIME::nbest() const {
+     FCITX_D();
+     return d->nbest_;
+diff --git a/src/libime/pinyin/pinyinime.h b/src/libime/pinyin/pinyinime.h
+index ba50f5d..2a00a62 100644
+--- a/src/libime/pinyin/pinyinime.h
++++ b/src/libime/pinyin/pinyinime.h
+@@ -1,7 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ #ifndef _FCITX_LIBIME_PINYIN_PINYINIME_H_
+ #define _FCITX_LIBIME_PINYIN_PINYINIME_H_
+@@ -19,6 +23,7 @@ namespace libime {
+ 
+ class PinyinIMEPrivate;
+ class PinyinDecoder;
++struct SleiFuzzyGateConfig;
+ class PinyinDictionary;
+ class UserLanguageModel;
+ 
+@@ -71,6 +76,14 @@ public:
+     float maxDistance() const;
+     float minPath() const;
+ 
++    /// slei: configure the frequency gate for corrected/fuzzy matches.
++    void setSleiFuzzyGate(const SleiFuzzyGateConfig &config);
++    const SleiFuzzyGateConfig &sleiFuzzyGate() const;
++    /// slei: move a layout-corrected first candidate behind the first
++    /// exact-reading candidate of the same length (default on).
++    void setSleiCorrectionExactFirst(bool value);
++    bool sleiCorrectionExactFirst() const;
++
+     PinyinDictionary *dict();
+     const PinyinDictionary *dict() const;
+     const PinyinDecoder *decoder() const;
+diff --git a/src/libime/pinyin/pinyinmatchstate_p.h b/src/libime/pinyin/pinyinmatchstate_p.h
+index 6a0c51f..d1b32e9 100644
+--- a/src/libime/pinyin/pinyinmatchstate_p.h
++++ b/src/libime/pinyin/pinyinmatchstate_p.h
+@@ -1,7 +1,11 @@
+ /*
+  * SPDX-FileCopyrightText: 2017-2017 CSSlayer <wengxt@gmail.com>
++ * SPDX-FileCopyrightText: Copyright 2026 Shuhan Lei
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * Modified by Shuhan Lei on 2026-12-10: gate fuzzy/corrected pinyin
++ * matches by word frequency (slei fuzzy gate).
+  */
+ #ifndef _FCITX_LIBIME_PINYIN_PINYINMATCHSTATE_P_H_
+ #define _FCITX_LIBIME_PINYIN_PINYINMATCHSTATE_P_H_
+@@ -45,13 +49,16 @@ struct MatchedPinyinTrieNodes {
+ // adjustment score.
+ struct PinyinMatchResult {
+     PinyinMatchResult(std::string_view s, float value,
+-                      std::string_view encodedPinyin, bool isCorrection)
++                      std::string_view encodedPinyin, bool isCorrection,
++                      bool isSoundFuzzy = false)
+         : word_(s, InvalidWordIndex), value_(value),
+-          encodedPinyin_(encodedPinyin), isCorrection_(isCorrection) {}
++          encodedPinyin_(encodedPinyin), isCorrection_(isCorrection),
++          isSoundFuzzy_(isSoundFuzzy) {}
+     WordNode word_;
+     float value_ = 0.0F;
+     std::string encodedPinyin_;
+     bool isCorrection_ = false;
++    bool isSoundFuzzy_ = false;
+ };
+ 
+ // class to store current SegmentGraphPath leads to this match and the match
