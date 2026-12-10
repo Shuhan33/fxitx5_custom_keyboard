@@ -5,7 +5,9 @@
 package fcitx5.slei.stats
 
 import android.content.Context
+import android.os.Build
 import androidx.preference.PreferenceManager
+import org.fcitx.fcitx5.android.utils.userManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,11 +64,20 @@ object InputStatsManager {
 
     fun init(context: Context) {
         if (::applicationContext.isInitialized) return
+        // Before first unlock (Direct Boot) credential-encrypted storage is unavailable.
+        // Stay inert: no preferences, no files. The process restarts on unlock.
+        if (isUserLocked(context)) {
+            collectionEnabled = false
+            return
+        }
         applicationContext = context.applicationContext
         collectionEnabled = PreferenceManager.getDefaultSharedPreferences(applicationContext)
             .getBoolean(PREF_COLLECTION_ENABLED, true)
         scope.launch { mutex.withLock { ensureLoadedLocked() } }
     }
+
+    private fun isUserLocked(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !context.userManager.isUserUnlocked
 
     fun isCollectionEnabled(): Boolean = collectionEnabled
 
@@ -262,7 +273,8 @@ object InputStatsManager {
     private fun statsFile() = applicationContext.filesDir.resolve("slei/input_stats.json")
 
     private fun ensureLoadedLocked() {
-        if (loaded) return
+        // Not initialized (user still locked): nothing to load, and statsFile() would throw.
+        if (loaded || !::applicationContext.isInitialized) return
         data = runCatching {
             val file = statsFile()
             if (file.exists()) json.decodeFromString<InputStatsData>(file.readText()) else InputStatsData()
@@ -358,6 +370,7 @@ object InputStatsManager {
     }
 
     private fun writeLocked() {
+        if (!::applicationContext.isInitialized) return
         val file = statsFile()
         file.parentFile?.mkdirs()
         val temp = file.resolveSibling("${file.name}.tmp")

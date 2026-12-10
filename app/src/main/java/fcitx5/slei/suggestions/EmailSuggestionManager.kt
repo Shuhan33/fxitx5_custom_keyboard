@@ -5,7 +5,9 @@
 package fcitx5.slei.suggestions
 
 import android.content.Context
+import android.os.Build
 import androidx.preference.PreferenceManager
+import org.fcitx.fcitx5.android.utils.userManager
 
 data class EmailSuggestion(val label: String, val commitSuffix: String)
 
@@ -19,6 +21,8 @@ object EmailSuggestionManager {
     private val emailPrefix = Regex("[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]*$")
 
     fun suggestions(context: Context, textBeforeCursor: String): List<EmailSuggestion> {
+        // Locked (before first unlock): no learning, no reading of credential-encrypted prefs.
+        if (isUserLocked(context)) return emptyList()
         rememberCompletedEmails(context, textBeforeCursor)
         val token = emailPrefix.find(textBeforeCursor.takeLast(160))?.value ?: return emptyList()
         val at = token.lastIndexOf('@')
@@ -42,6 +46,7 @@ object EmailSuggestionManager {
         emailPrefix.containsMatchIn(textBeforeCursor.takeLast(160))
 
     fun configuredDomains(context: Context): List<String> {
+        if (isUserLocked(context)) return emptyList()
         val raw = PreferenceManager.getDefaultSharedPreferences(context)
             .getString(PREF_DOMAINS, DEFAULT_DOMAINS)
             .orEmpty()
@@ -52,7 +57,11 @@ object EmailSuggestionManager {
             .take(MAX_DOMAINS)
     }
 
+    private fun isUserLocked(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !context.userManager.isUserUnlocked
+
     private fun rememberCompletedEmails(context: Context, text: String) {
+        if (isUserLocked(context)) return
         val found = completeEmail.findAll(text.takeLast(320)).map { it.value }.toList()
         if (found.isEmpty()) return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)

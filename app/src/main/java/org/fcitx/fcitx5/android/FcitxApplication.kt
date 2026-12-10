@@ -207,7 +207,8 @@ class FcitxApplication : Application() {
             setValue(currentPid)
         }
         ClipboardManager.init(ctx)
-        InputStatsManager.init(ctx)
+        runCatching { InputStatsManager.init(ctx) }
+            .onFailure { Timber.w(it, "InputStatsManager init failed, stats stay disabled") }
         ThemeManager.init(resources.configuration)
         if (!isDirectBootMode) {
             UserConfigFiles.seedBundledDefaultsIfMissing()
@@ -221,7 +222,9 @@ class FcitxApplication : Application() {
         // Start custom font I/O while the IME daemon is initializing so first view creation can
         // reuse the cached typefaces instead of doing all file work on the main thread.
         FontProviders.preloadFontsAsync()
-        coroutineScope.launch { CacheManager.trimTransientCaches() }
+        if (!isDirectBootMode) {
+            coroutineScope.launch { CacheManager.trimTransientCaches() }
+        }
         Locales.onLocaleChange(resources.configuration)
         registerReceiver(shutdownReceiver, IntentFilter(Intent.ACTION_SHUTDOWN))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !isDirectBootMode) {

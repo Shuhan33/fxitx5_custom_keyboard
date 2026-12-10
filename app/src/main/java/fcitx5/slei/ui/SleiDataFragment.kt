@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -321,12 +322,33 @@ class SleiDataFragment : PaddingPreferenceFragment() {
     }
 
     private fun latestCrashReportText(): String? {
-        val dir = File(requireContext().filesDir, FcitxApplication.CRASH_REPORT_DIR)
-        val file = dir.listFiles()
-            ?.filter { it.isFile && it.name.startsWith("crash-") }
-            ?.maxByOrNull { it.name }
+        val file = crashReportFiles()
+            .maxByOrNull { it.name }
             ?: return null
         return runCatching { file.readText().take(MAX_CRASH_REPORT_TEXT) }.getOrNull()
+    }
+
+    /**
+     * Crash reports live in credential-encrypted filesDir normally, but a crash before the first
+     * unlock is written to device-protected storage, so both directories are considered.
+     */
+    private fun crashReportFiles(): List<File> {
+        val dirs = listOfNotNull(
+            File(requireContext().filesDir, FcitxApplication.CRASH_REPORT_DIR),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                File(
+                    requireContext().createDeviceProtectedStorageContext().filesDir,
+                    FcitxApplication.CRASH_REPORT_DIR
+                )
+            } else {
+                null
+            }
+        )
+        return dirs.flatMap { dir ->
+            dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("crash-") }
+                .orEmpty()
+        }
     }
 
     private fun refreshDirectorySummary() {
