@@ -16,6 +16,7 @@ import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import fcitx5.slei.ui.SleiDataFragment
+import fcitx5.slei.ui.SleiPrivacyFragment
 import fcitx5.slei.ui.SleiWeeklyReportFragment
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.RawConfig
@@ -101,6 +102,9 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data object SleiWeeklyReport : SettingsRoute()
+
+    @Serializable
+    data object SleiPrivacy : SettingsRoute()
 
     @Serializable
     data object Developer : SettingsRoute()
@@ -264,6 +268,9 @@ sealed class SettingsRoute : Parcelable {
             }
             fragment<SleiWeeklyReportFragment, SleiWeeklyReport> {
                 label = ctx.getString(R.string.slei_weekly_report)
+            }
+            fragment<SleiPrivacyFragment, SleiPrivacy> {
+                label = ctx.getString(R.string.slei_privacy_title)
             }
             fragment<DeveloperFragment, Developer> {
                 label = ctx.getString(R.string.developer)
