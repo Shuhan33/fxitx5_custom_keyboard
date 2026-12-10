@@ -13,6 +13,7 @@
     <exclude domain="file" path="slei/input_stats.json" />
     <exclude domain="file" path="slei/input_stats.json.tmp" />
     <exclude domain="sharedpref" path="slei_learned_emails.xml" />
+    <exclude domain="sharedpref" path="clipboard_sync_private.xml" />
     <exclude
         domain="file"
         path="usr" />

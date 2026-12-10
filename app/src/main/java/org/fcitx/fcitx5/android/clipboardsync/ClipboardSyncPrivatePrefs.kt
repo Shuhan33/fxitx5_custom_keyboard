@@ -81,6 +81,8 @@ object ClipboardSyncPrivatePrefs {
         if (legacy.isNotEmpty()) {
             val copy = target.edit()
             legacy.forEach { (key, value) ->
+                // Not carried over: queued uploads from before this build may contain sensitive text. Still removed below.
+                if (key == "pending_uploads") return@forEach
                 if (target.contains(key)) return@forEach
                 when (value) {
                     is String -> copy.putString(key, value)
