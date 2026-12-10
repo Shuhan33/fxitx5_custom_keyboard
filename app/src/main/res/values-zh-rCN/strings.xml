@@ -910,6 +910,14 @@
     <string name="slei_export_failed">无法在所选目录创建文件</string>
     <string name="slei_personalization_category">词库与备份</string>
     <string name="slei_email_domains">邮箱域名联想</string>
+    <string name="slei_email_learning">记住输入的完整邮箱</string>
+    <string name="slei_email_learning_summary">输入完整邮箱后记住，之后用于补全。关闭后不再记住，已记住的邮箱也不再推荐。</string>
+    <string name="slei_learned_emails">已学习的邮箱</string>
+    <string name="slei_learned_emails_count">已记住 %1$d 个邮箱</string>
+    <string name="slei_learned_emails_empty">暂无已学习的邮箱</string>
+    <string name="slei_learned_email_delete">删除</string>
+    <string name="slei_learned_emails_clear_all">全部清除</string>
+    <string name="slei_learned_emails_clear_confirm">确定清除全部已学习的邮箱吗？此操作无法撤销。</string>
     <string name="slei_personal_phrases">纠音与自定义短语</string>
     <string name="slei_personal_phrases_summary">管理模糊读音、地址和常用固定词条</string>
     <string name="slei_dictionary_manager">拼音词库管理</string>

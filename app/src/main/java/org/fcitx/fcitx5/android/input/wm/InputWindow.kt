@@ -23,6 +23,12 @@ sealed class InputWindow : Dependent {
     protected val context by manager.context()
 
     /**
+     * Whether this window shows clipboard contents. [InputWindowManager.attachWindow] refuses such
+     * windows while the device is locked for privacy.
+     */
+    open val showsClipboardContent: Boolean = false
+
+    /**
      * Animation when the window is added to the layout
      */
     open fun enterAnimation(lastWindow: InputWindow): Transition? = Slide().apply {

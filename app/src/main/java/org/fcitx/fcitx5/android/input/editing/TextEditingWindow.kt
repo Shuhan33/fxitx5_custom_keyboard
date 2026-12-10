@@ -57,22 +57,29 @@ class TextEditingWindow : InputWindow.ExtendedInputWindow<TextEditingWindow>(),
         windowManager.attachWindow(KeyboardWindow)
     }
 
-    /** Copy/cut only does something when the editor actually has a selection. */
+    /**
+     * Copy/cut always reach the editor. The result counts as "done" (return to keyboard) only when
+     * the action succeeded and there was a selection before it ran. The tracked selection can be
+     * stale, so the editor's own selected text is checked too. Checked before the action because
+     * cut removes the selection.
+     */
     private fun performSelectionAction(actionId: Int): Boolean {
+        val ic = service.currentInputConnection ?: return false
         val range = service.currentInputSelection
-        if (range.start == range.end) return false
-        return service.currentInputConnection?.performContextMenuAction(actionId) == true
+        val hadSelection = range.start != range.end ||
+            runCatching { !ic.getSelectedText(0).isNullOrEmpty() }.getOrDefault(false)
+        val performed = ic.performContextMenuAction(actionId)
+        return performed && hadSelection
     }
 
-    /** Paste only counts when the system clipboard holds non-empty text. */
+    /**
+     * Paste counts when the system clipboard has a clip. Only metadata is read here; clip content is
+     * never read on the main thread from this path.
+     */
     private fun performPaste(): Boolean {
-        val clipText = runCatching {
-            context.clipboardManager.primaryClip
-                ?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)
-                ?.coerceToText(context)
-        }.getOrNull()
-        if (clipText.isNullOrEmpty()) return false
+        val clipboard = context.clipboardManager
+        val hasClip = clipboard.hasPrimaryClip() && clipboard.primaryClipDescription != null
+        if (!hasClip) return false
         return service.currentInputConnection?.performContextMenuAction(android.R.id.paste) == true
     }
 

@@ -20,7 +20,7 @@ import org.fcitx.fcitx5.android.ui.main.settings.theme.MonetThemePrefs
 import org.fcitx.fcitx5.android.utils.WeakHashSet
 import org.fcitx.fcitx5.android.utils.appContext
 import org.fcitx.fcitx5.android.utils.isDarkMode
-import org.fcitx.fcitx5.android.utils.userManager
+import org.fcitx.fcitx5.android.utils.isUserLocked
 
 object ThemeManager {
 
@@ -55,7 +55,7 @@ object ThemeManager {
     }
 
     private fun loadMonetThemes(): List<Theme.Monet> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !appContext.userManager.isUserUnlocked) {
+        if (appContext.isUserLocked) {
             return defaultMonetThemes()
         }
         // 检查是否存在自定义映射配置

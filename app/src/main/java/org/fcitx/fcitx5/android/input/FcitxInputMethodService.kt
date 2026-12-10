@@ -56,7 +56,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import fcitx5.slei.performance.SleiLifecycleBreadcrumbs
 import fcitx5.slei.performance.SleiPerformanceMetrics
+import fcitx5.slei.privacy.DeviceLockGate
 import fcitx5.slei.stats.InputStatsManager
+import fcitx5.slei.stats.StatsPhrasePolicy
 import fcitx5.slei.suggestions.EmailSuggestionManager
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -104,7 +106,7 @@ import org.fcitx.fcitx5.android.utils.isTypeNull
 import org.fcitx.fcitx5.android.utils.monitorCursorAnchor
 import org.fcitx.fcitx5.android.utils.styledColorOrDefault
 import org.fcitx.fcitx5.android.utils.styledFloat
-import org.fcitx.fcitx5.android.utils.userManager
+import org.fcitx.fcitx5.android.utils.isUserLocked
 import org.fcitx.fcitx5.android.utils.withBatchEdit
 import splitties.bitflags.hasFlag
 import splitties.dimensions.dp
@@ -628,6 +630,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         SleiLifecycleBreadcrumbs.mark(
             "service onCreate #$serviceOrdinal procUptime=${SleiLifecycleBreadcrumbs.processUptimeMs()}ms"
         )
+        // Early evaluation so views built before the first input session (prewarm, scope setup)
+        // see the real lock state. onStartInputView refreshes it again for every session.
+        DeviceLockGate.refresh(this)
         fcitx = FcitxDaemon.connect(javaClass.name)
         lifecycleScope.launch {
             jobs.consumeEach { it.join() }
@@ -902,12 +907,16 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         val safePkg = runCatching {
             currentInputBinding?.uid?.let { pkgNameCache.forUid(it) }
         }.getOrNull()
-        InputStatsManager.recordCommit(
-            text = text,
-            sensitive = capabilityFlags.has(CapabilityFlag.Password) ||
-                capabilityFlags.has(CapabilityFlag.Sensitive),
-            pkg = safePkg
-        )
+        // Typed-text statistics stay off while the device is locked for privacy.
+        if (!DeviceLockGate.locked) {
+            InputStatsManager.recordCommit(
+                text = text,
+                sensitive = capabilityFlags.has(CapabilityFlag.Password) ||
+                    capabilityFlags.has(CapabilityFlag.Sensitive),
+                pkg = safePkg,
+                countOnly = isStructuredInputField()
+            )
+        }
         // when composing text equals commit content, finish composing text as-is
         if (composing.isNotEmpty() && composingText.toString() == text) {
             val c = if (cursor == -1) text.length else cursor
@@ -920,7 +929,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
                 ic.finishComposingText()
             }
-            refreshEmailSuggestions(force = true)
+            refreshEmailSuggestionsAfterCommit(text)
             return
         }
         // committed text should replace composing (if any), replace selected range (if any),
@@ -938,16 +947,40 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 setSelection(target, target)
             }
         }
-        refreshEmailSuggestions(force = true)
+        refreshEmailSuggestionsAfterCommit(text)
+    }
+
+    /** Structured fields (numbers, phone, email, URL, date, time) are counted but never phrase-ranked. */
+    private fun isStructuredInputField(): Boolean = StatsPhrasePolicy.isStructuredField(
+        number = capabilityFlags.has(CapabilityFlag.Number),
+        dialable = capabilityFlags.has(CapabilityFlag.Dialable),
+        email = capabilityFlags.has(CapabilityFlag.Email),
+        url = capabilityFlags.has(CapabilityFlag.Url),
+        date = capabilityFlags.has(CapabilityFlag.Date),
+        time = capabilityFlags.has(CapabilityFlag.Time),
+    )
+
+    /**
+     * Email suggestions only need a re-query when the commit can change them: an '@' or '.' was
+     * committed, or an address is already in progress. Other commits skip the
+     * getTextBeforeCursor IPC on the main thread.
+     */
+    private fun refreshEmailSuggestionsAfterCommit(text: String) {
+        if (emailSuggestionActive || '@' in text || '.' in text) {
+            refreshEmailSuggestions(force = true)
+        }
     }
 
     fun refreshEmailSuggestions(composingSuffix: String = "", force: Boolean = false) {
         if (!force && !emailSuggestionActive && '@' !in composingSuffix) return
         val ic: InputConnection = currentInputConnection ?: return
         if (
+            DeviceLockGate.locked ||
             capabilityFlags.has(CapabilityFlag.Password) ||
             capabilityFlags.has(CapabilityFlag.Sensitive)
         ) {
+            // Locked for privacy: no learning, no suggestions, no reading of the editor text.
+            emailSuggestionActive = false
             inputView?.showEmailSuggestions(emptyList())
             return
         }
@@ -1619,8 +1652,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         val uid = currentInputBinding.uid
         val pkgName = pkgNameCache.forUid(uid)
         val bindingGeneration = ++inputBindingGeneration
-        Timber.d("onBindInput: uid=$uid pkg=$pkgName")
-        SleiLifecycleBreadcrumbs.mark("onBindInput pkg=$pkgName uid=$uid")
+        // Package names stay out of breadcrumbs: they end up in crash and performance reports.
+        Timber.d("onBindInput: uid=$uid")
+        SleiLifecycleBreadcrumbs.mark("onBindInput uid=$uid")
         postFcitxBindingJob(bindingGeneration) {
             // ensure InputContext has been created before focusing it
             activate(uid, pkgName)
@@ -1673,7 +1707,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         SleiPerformanceMetrics.markInputRequested()
         isInInputLifecycleCriticalPhase = true
         SleiLifecycleBreadcrumbs.mark(
-            "onStartInput restarting=$restarting pkg=${attribute.packageName ?: "?"}"
+            "onStartInput restarting=$restarting uid=${currentInputBinding?.uid ?: -1}"
         )
         try {
             val inputSessionGeneration = ++this.inputSessionGeneration
@@ -1705,9 +1739,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         android.util.Log.i("FcitxColdStart", "service.onStartInputView restarting=$restarting")
         val prepStartedAt = SystemClock.elapsedRealtime()
+        // One privacy-lock evaluation per input session. Feature code reads the cached value.
+        DeviceLockGate.refresh(this)
         isInInputLifecycleCriticalPhase = true
         SleiLifecycleBreadcrumbs.mark(
-            "onStartInputView restarting=$restarting pkg=${info.packageName ?: "?"} " +
+            "onStartInputView restarting=$restarting uid=${currentInputBinding?.uid ?: -1} " +
                 "inputType=0x${Integer.toHexString(info.inputType)}"
         )
         try {
@@ -1761,7 +1797,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun ensurePreferredVoiceInputProviderAvailable() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !userManager.isUserUnlocked) return
+        if (isUserLocked) return
         val keyboardPrefs = AppPrefs.getInstance().keyboard
         val voiceInputReachable =
             keyboardPrefs.showVoiceInputButton.getValue() ||

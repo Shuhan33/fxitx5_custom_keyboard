@@ -3,4 +3,5 @@
     <color name="apple_grouped_bg">#000000</color>
     <color name="apple_label">#FFFFFF</color>
     <color name="apple_separator">#38383A</color>
+    <color name="apple_secondary_label">#98989F</color>
 </resources>

@@ -15,6 +15,7 @@ import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcaster
 import org.fcitx.fcitx5.android.input.dependency.UniqueViewComponent
 import org.fcitx.fcitx5.android.input.dependency.context
+import fcitx5.slei.privacy.DeviceLockGate
 import org.mechdancer.dependency.DynamicScope
 import org.mechdancer.dependency.manager.must
 import org.mechdancer.dependency.minusAssign
@@ -122,6 +123,11 @@ class InputWindowManager : UniqueViewComponent<InputWindowManager, FrameLayout>(
     fun attachWindow(window: InputWindow) {
         if (window === currentWindow) {
             Timber.d("Skip attaching $window")
+            return
+        }
+        if (window.showsClipboardContent && DeviceLockGate.locked) {
+            // Clipboard history stays closed while the screen is locked or before first unlock.
+            Timber.d("Refuse attaching $window: device locked for privacy")
             return
         }
         val newView = if (window is EssentialWindow) {

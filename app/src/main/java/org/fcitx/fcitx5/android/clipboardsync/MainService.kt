@@ -53,7 +53,7 @@ import org.fcitx.fcitx5.android.clipboardsync.network.SyncClient.ServerBackend
 import org.fcitx.fcitx5.android.clipboardsync.service.QuickSyncTileService
 import org.fcitx.fcitx5.android.clipboardsync.ui.ClipboardCaptureActivity
 import org.fcitx.fcitx5.android.clipboardsync.ui.StoragePathUtils
-import org.fcitx.fcitx5.android.utils.userManager
+import org.fcitx.fcitx5.android.utils.isUserLocked
 import java.io.IOException
 import android.provider.OpenableColumns
 import java.util.Locale
@@ -122,10 +122,7 @@ class MainService : FcitxPluginService() {
         private const val MAX_RECENT_UPLOADED_FILES = 64
         private const val RECENT_UPLOADED_FILE_TTL_MS = 10 * 60 * 1000L
 
-        private fun isCredentialStorageUnlocked(context: Context): Boolean {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true
-            return context.userManager.isUserUnlocked
-        }
+        private fun isCredentialStorageUnlocked(context: Context): Boolean = !context.isUserLocked
 
         private fun defaultSharedPreferencesOrNull(context: Context): SharedPreferences? {
             return try {

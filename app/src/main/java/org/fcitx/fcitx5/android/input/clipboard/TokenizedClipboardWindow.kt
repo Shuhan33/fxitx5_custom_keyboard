@@ -29,6 +29,8 @@ class TokenizedClipboardWindow(
     private val sourceText: String
 ) : InputWindow.SimpleInputWindow<TokenizedClipboardWindow>() {
 
+    override val showsClipboardContent: Boolean = true
+
     private val service: FcitxInputMethodService by manager.inputMethodService()
     private val theme: Theme by manager.theme()
     private val windowManager: InputWindowManager by manager.must()

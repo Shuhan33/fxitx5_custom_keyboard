@@ -59,6 +59,7 @@ import org.fcitx.fcitx5.android.utils.ClipboardSourceDeletionTarget
 import org.fcitx.fcitx5.android.utils.EventStateMachine
 import org.fcitx.fcitx5.android.utils.item
 import org.fcitx.fcitx5.android.utils.clipboardManager
+import org.fcitx.fcitx5.android.utils.isUserLocked
 import org.fcitx.fcitx5.android.utils.styledColorOrDefault
 import org.mechdancer.dependency.manager.must
 import splitties.dimensions.dp
@@ -90,9 +91,13 @@ class ClipboardWindow(
         )
     }
 
+    override val showsClipboardContent: Boolean = true
+
     private val prefs = AppPrefs.getInstance().clipboard
+    // Default prefs sit in credential-encrypted storage: null before first unlock, never throws.
     private val sharedPreferences by lazy {
-        PreferenceManager.getDefaultSharedPreferences(context)
+        if (context.isUserLocked) null
+        else runCatching { PreferenceManager.getDefaultSharedPreferences(context) }.getOrNull()
     }
 
     private val clipboardEnabledPref = prefs.clipboardListening
@@ -107,7 +112,8 @@ class ClipboardWindow(
 
     private fun resolveInitialCategory(category: ClipboardCategory?): ClipboardCategory {
         category?.let { return it }
-        val saved = sharedPreferences.getString(LAST_OPENED_CATEGORY_KEY, ClipboardCategory.All.name).orEmpty()
+        val saved = sharedPreferences?.getString(LAST_OPENED_CATEGORY_KEY, ClipboardCategory.All.name)
+            ?: return ClipboardCategory.All
         return ClipboardCategory.values().firstOrNull { it.name == saved } ?: ClipboardCategory.All
     }
 
@@ -279,7 +285,7 @@ class ClipboardWindow(
 
     private fun submitCategory(category: ClipboardCategory) {
         currentCategory = category
-        sharedPreferences.edit { putString(LAST_OPENED_CATEGORY_KEY, category.name) }
+        sharedPreferences?.edit { putString(LAST_OPENED_CATEGORY_KEY, category.name) }
         ui.setSelectedCategory(category)
         adapterSubmitJob?.cancel()
         adapterSubmitJob = service.lifecycleScope.launch {

@@ -10,6 +10,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -44,6 +45,7 @@ class SleiDataFragment : PaddingPreferenceFragment() {
     private var overviewPreference: Preference? = null
     private var topPhrasesPreference: Preference? = null
     private var directoryPreference: Preference? = null
+    private var learnedEmailsPreference: Preference? = null
 
     private val prefs by lazy {
         androidx.preference.PreferenceManager.getDefaultSharedPreferences(requireContext())
@@ -125,6 +127,22 @@ class SleiDataFragment : PaddingPreferenceFragment() {
                         editText.minLines = 2
                     }
                 })
+                addPreference(SwitchPreferenceCompat(context).apply {
+                    title = getString(R.string.slei_email_learning)
+                    summary = getString(R.string.slei_email_learning_summary)
+                    isChecked = EmailSuggestionManager.isLearningEnabled(context)
+                    setOnPreferenceChangeListener { _, newValue ->
+                        EmailSuggestionManager.setLearningEnabled(context, newValue as Boolean)
+                        true
+                    }
+                })
+                learnedEmailsPreference = Preference(context).apply {
+                    title = getString(R.string.slei_learned_emails)
+                    setOnPreferenceClickListener {
+                        showLearnedEmails()
+                        true
+                    }
+                }.also { addPreference(it) }
                 addPreference(R.string.slei_personal_phrases, R.string.slei_personal_phrases_summary) {
                     navigateWithAnim(SettingsRoute.PinyinCustomPhrase)
                 }
@@ -164,6 +182,7 @@ class SleiDataFragment : PaddingPreferenceFragment() {
     }
 
     private fun refreshStats() {
+        refreshLearnedEmailsSummary()
         if (overviewPreference == null) return
         lifecycleScope.launch {
             val data = InputStatsManager.snapshot()
@@ -293,6 +312,78 @@ class SleiDataFragment : PaddingPreferenceFragment() {
             }
             dialog.show()
         }
+    }
+
+    private fun refreshLearnedEmailsSummary() {
+        val context = context ?: return
+        val count = EmailSuggestionManager.learnedEmails(context).size
+        learnedEmailsPreference?.summary = if (count == 0) {
+            getString(R.string.slei_learned_emails_empty)
+        } else {
+            getString(R.string.slei_learned_emails_count, count)
+        }
+    }
+
+    /** Learned addresses, newest first. Each row deletes one address; the footer clears all. */
+    private fun showLearnedEmails() {
+        val context = requireContext()
+        val emails = EmailSuggestionManager.learnedEmails(context)
+        if (emails.isEmpty()) {
+            Toast.makeText(context, R.string.slei_learned_emails_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val density = resources.displayMetrics.density
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val horizontal = (20 * density).toInt()
+            val vertical = (6 * density).toInt()
+            setPadding(horizontal, vertical, horizontal, vertical)
+        }
+        val dialog = AlertDialog.Builder(context)
+            .setTitle(R.string.slei_learned_emails)
+            .setView(ScrollView(context).apply { addView(content) })
+            .setNeutralButton(R.string.slei_learned_emails_clear_all) { _, _ -> confirmClearLearnedEmails() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        emails.forEach { email ->
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(TextView(context).apply {
+                text = email
+                textSize = 17f
+                setPadding(0, (12 * density).toInt(), 0, (12 * density).toInt())
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(TextView(context).apply {
+                text = getString(R.string.slei_learned_email_delete)
+                textSize = 15f
+                setPadding((12 * density).toInt(), (12 * density).toInt(), 0, (12 * density).toInt())
+                setOnClickListener {
+                    EmailSuggestionManager.forgetEmail(context, email)
+                    content.removeView(row)
+                    refreshLearnedEmailsSummary()
+                    if (content.childCount == 0) dialog.dismiss()
+                }
+            })
+            content.addView(row, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        dialog.show()
+    }
+
+    private fun confirmClearLearnedEmails() {
+        val context = requireContext()
+        AlertDialog.Builder(context)
+            .setMessage(R.string.slei_learned_emails_clear_confirm)
+            .setPositiveButton(R.string.slei_learned_emails_clear_all) { _, _ ->
+                EmailSuggestionManager.clearLearned(context)
+                refreshLearnedEmailsSummary()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun selectedTreeUri(): Uri? = prefs.getString(BACKUP_TREE_KEY, null)?.let(Uri::parse)

@@ -18,4 +18,5 @@
     <color name="apple_label_night">#FFFFFF</color>
     <color name="apple_blue">#007AFF</color>
     <color name="apple_separator">#C6C6C8</color>
+    <color name="apple_secondary_label">#8A8A8E</color>
 </resources>

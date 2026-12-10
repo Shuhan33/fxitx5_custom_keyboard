@@ -5,9 +5,8 @@
 package fcitx5.slei.stats
 
 import android.content.Context
-import android.os.Build
 import androidx.preference.PreferenceManager
-import org.fcitx.fcitx5.android.utils.userManager
+import org.fcitx.fcitx5.android.utils.isUserLocked
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,8 +23,10 @@ import kotlinx.serialization.json.Json
 import java.io.InputStream
 import java.io.OutputStream
 import java.text.SimpleDateFormat
-import java.util.Date
+import java.util.Calendar
 import java.util.Locale
+
+private const val STATS_FORMAT_VERSION = 4
 
 @Serializable
 data class InputStatsData(
@@ -45,6 +46,54 @@ data class InputStatsData(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+/**
+ * Mutable working state owned by [InputStatsManager] and guarded by its mutex. Per-commit updates
+ * touch only the affected entries. [toData] copies out in the serialized shape.
+ */
+private class WorkingStats {
+    var totalCharacters = 0L
+    var totalCommits = 0L
+    val phraseFrequency = HashMap<String, Long>()
+    val dailyCharacters = HashMap<String, Long>()
+    val weeklyPhraseFrequency = HashMap<String, HashMap<String, Long>>()
+    val hiddenPhrases = HashSet<String>()
+    val hourlyByDay = HashMap<String, HashMap<Int, Long>>()
+    val charactersByApp = HashMap<String, Long>()
+    val charactersByAppByDay = HashMap<String, HashMap<String, Long>>()
+    var updatedAt = System.currentTimeMillis()
+
+    fun toData(): InputStatsData = InputStatsData(
+        formatVersion = STATS_FORMAT_VERSION,
+        totalCharacters = totalCharacters,
+        totalCommits = totalCommits,
+        phraseFrequency = phraseFrequency.toMap(),
+        dailyCharacters = dailyCharacters.toMap(),
+        weeklyPhraseFrequency = weeklyPhraseFrequency.mapValues { (_, phrases) -> phrases.toMap() },
+        hiddenPhrases = hiddenPhrases.toSet(),
+        hourlyByDay = hourlyByDay.mapValues { (_, hours) -> hours.toMap() },
+        charactersByApp = charactersByApp.toMap(),
+        charactersByAppByDay = charactersByAppByDay.mapValues { (_, apps) -> apps.toMap() },
+        updatedAt = updatedAt
+    )
+
+    companion object {
+        fun from(data: InputStatsData): WorkingStats = WorkingStats().apply {
+            totalCharacters = data.totalCharacters
+            totalCommits = data.totalCommits
+            phraseFrequency.putAll(data.phraseFrequency)
+            dailyCharacters.putAll(data.dailyCharacters)
+            data.weeklyPhraseFrequency.forEach { (week, phrases) ->
+                weeklyPhraseFrequency[week] = HashMap(phrases)
+            }
+            hiddenPhrases.addAll(data.hiddenPhrases)
+            data.hourlyByDay.forEach { (day, hours) -> hourlyByDay[day] = HashMap(hours) }
+            charactersByApp.putAll(data.charactersByApp)
+            data.charactersByAppByDay.forEach { (day, apps) -> charactersByAppByDay[day] = HashMap(apps) }
+            updatedAt = data.updatedAt
+        }
+    }
+}
+
 object InputStatsManager {
     enum class ClearMode { Counters, Phrases, All }
 
@@ -59,14 +108,17 @@ object InputStatsManager {
     private var loaded = false
     @Volatile
     private var collectionEnabled = true
-    private var data = InputStatsData()
+    // Guarded by [mutex].
+    private var working = WorkingStats()
+    // Day key of the last prune. Pruning runs on load, on a day change, and before each write.
+    private var lastPrunedDay: String? = null
     private var flushJob: Job? = null
 
     fun init(context: Context) {
         if (::applicationContext.isInitialized) return
         // Before first unlock (Direct Boot) credential-encrypted storage is unavailable.
         // Stay inert: no preferences, no files. The process restarts on unlock.
-        if (isUserLocked(context)) {
+        if (context.isUserLocked) {
             collectionEnabled = false
             return
         }
@@ -75,9 +127,6 @@ object InputStatsManager {
             .getBoolean(PREF_COLLECTION_ENABLED, true)
         scope.launch { mutex.withLock { ensureLoadedLocked() } }
     }
-
-    private fun isUserLocked(context: Context): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !context.userManager.isUserUnlocked
 
     fun isCollectionEnabled(): Boolean = collectionEnabled
 
@@ -89,7 +138,11 @@ object InputStatsManager {
         }
     }
 
-    fun recordCommit(text: String, sensitive: Boolean, pkg: String? = null) {
+    /**
+     * Count one commit. With [countOnly] (number, phone, email, URL, date or time field) the
+     * characters, hour and app counters are still updated, but no phrase is stored.
+     */
+    fun recordCommit(text: String, sensitive: Boolean, pkg: String? = null, countOnly: Boolean = false) {
         if (
             !collectionEnabled || sensitive || text.isBlank() ||
             !::applicationContext.isInitialized
@@ -102,56 +155,28 @@ object InputStatsManager {
                     .count()
                 if (characterCount == 0L) return@withLock
 
-                val phrase = text.trim()
-                    .replace(Regex("\\s+"), " ")
-                    .takeIf { it.length in 2..40 && it.any(Char::isLetterOrDigit) }
-                val phrases = data.phraseFrequency.toMutableMap()
-                if (phrase != null && phrase !in data.hiddenPhrases) {
-                    phrases[phrase] = (phrases[phrase] ?: 0L) + 1L
-                }
-                if (phrases.size > MAX_PHRASES) {
-                    phrases.entries.sortedByDescending { it.value }
-                        .drop(MAX_PHRASES_TO_KEEP)
-                        .forEach { phrases.remove(it.key) }
-                }
-                val date = java.util.Calendar.getInstance()
-                val today = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(date.time)
+                val now = Calendar.getInstance()
+                val today = dayKey(now)
+                if (today != lastPrunedDay) pruneLocked(today)
+                val hour = now.get(Calendar.HOUR_OF_DAY)
                 val currentWeek = weekStartKey()
-                val daily = data.dailyCharacters.toMutableMap()
-                daily[today] = (daily[today] ?: 0L) + characterCount
-                val hourly = data.hourlyByDay
-                    .mapValuesTo(mutableMapOf()) { (_, hours) -> hours.toMutableMap() }
-                val hourBuckets = hourly.getOrPut(today) { mutableMapOf() }
-                hourBuckets[date.get(java.util.Calendar.HOUR_OF_DAY)] =
-                    (hourBuckets[date.get(java.util.Calendar.HOUR_OF_DAY)] ?: 0L) + characterCount
-                val appsByDay = data.charactersByAppByDay
-                    .mapValuesTo(mutableMapOf()) { (_, apps) -> apps.toMutableMap() }
+                val phrase = if (countOnly) null else StatsPhrasePolicy.phraseFor(text)
+
+                val w = working
+                w.totalCharacters += characterCount
+                w.totalCommits += 1L
+                w.updatedAt = System.currentTimeMillis()
+                addCount(w.dailyCharacters, today, characterCount)
+                addCount(w.hourlyByDay.getOrPut(today) { HashMap() }, hour, characterCount)
                 if (pkg != null) {
-                    val appBuckets = appsByDay.getOrPut(today) { mutableMapOf() }
-                    appBuckets[pkg] = (appBuckets[pkg] ?: 0L) + characterCount
+                    addCount(w.charactersByAppByDay.getOrPut(today) { HashMap() }, pkg, characterCount)
+                    addCount(w.charactersByApp, pkg, characterCount)
                 }
-                val charactersByApp = data.charactersByApp.toMutableMap()
-                if (pkg != null) {
-                    charactersByApp[pkg] = (charactersByApp[pkg] ?: 0L) + characterCount
+                if (phrase != null && phrase !in w.hiddenPhrases) {
+                    addCount(w.phraseFrequency, phrase, 1L)
+                    if (w.phraseFrequency.size > MAX_PHRASES) keepTop(w.phraseFrequency, MAX_PHRASES_TO_KEEP)
+                    addCount(w.weeklyPhraseFrequency.getOrPut(currentWeek) { HashMap() }, phrase, 1L)
                 }
-                val weekly = data.weeklyPhraseFrequency
-                    .mapValuesTo(mutableMapOf()) { (_, values) -> values.toMutableMap() }
-                if (phrase != null && phrase !in data.hiddenPhrases) {
-                    val weekPhrases = weekly.getOrPut(currentWeek) { mutableMapOf() }
-                    weekPhrases[phrase] = (weekPhrases[phrase] ?: 0L) + 1L
-                }
-                data = data.copy(
-                    totalCharacters = data.totalCharacters + characterCount,
-                    totalCommits = data.totalCommits + 1L,
-                    phraseFrequency = phrases,
-                    dailyCharacters = daily,
-                    hourlyByDay = hourly,
-                    charactersByApp = charactersByApp,
-                    charactersByAppByDay = appsByDay,
-                    weeklyPhraseFrequency = weekly,
-                    updatedAt = System.currentTimeMillis()
-                )
-                pruneWeeklyDetailsLocked()
                 scheduleFlushLocked()
             }
         }
@@ -160,13 +185,7 @@ object InputStatsManager {
     suspend fun snapshot(): InputStatsData = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoadedLocked()
-            data.copy(
-                phraseFrequency = data.phraseFrequency.toMap(),
-                dailyCharacters = data.dailyCharacters.toMap(),
-                hourlyByDay = data.hourlyByDay.mapValues { (_, hours) -> hours.toMap() },
-                charactersByApp = data.charactersByApp.toMap(),
-                charactersByAppByDay = data.charactersByAppByDay.mapValues { (_, apps) -> apps.toMap() }
-            )
+            working.toData()
         }
     }
 
@@ -178,76 +197,61 @@ object InputStatsManager {
         val imported = input.reader(Charsets.UTF_8).use { json.decodeFromString<InputStatsData>(it.readText()) }
         mutex.withLock {
             ensureLoadedLocked()
-            data = if (!merge) {
-                imported.copy(updatedAt = System.currentTimeMillis())
+            if (merge) {
+                mergeLocked(imported)
             } else {
-                val phrases = data.phraseFrequency.toMutableMap()
-                imported.phraseFrequency.forEach { (key, value) -> phrases[key] = (phrases[key] ?: 0L) + value }
-                val daily = data.dailyCharacters.toMutableMap()
-                imported.dailyCharacters.forEach { (key, value) -> daily[key] = (daily[key] ?: 0L) + value }
-                val hourly = data.hourlyByDay
-                    .mapValuesTo(mutableMapOf()) { (_, hours) -> hours.toMutableMap() }
-                imported.hourlyByDay.forEach { (day, hours) ->
-                    val target = hourly.getOrPut(day) { mutableMapOf() }
-                    hours.forEach { (hour, value) -> target[hour] = (target[hour] ?: 0L) + value }
-                }
-                val charactersByApp = data.charactersByApp.toMutableMap()
-                imported.charactersByApp.forEach { (pkg, value) ->
-                    charactersByApp[pkg] = (charactersByApp[pkg] ?: 0L) + value
-                }
-                val appsByDay = data.charactersByAppByDay
-                    .mapValuesTo(mutableMapOf()) { (_, apps) -> apps.toMutableMap() }
-                imported.charactersByAppByDay.forEach { (day, apps) ->
-                    val target = appsByDay.getOrPut(day) { mutableMapOf() }
-                    apps.forEach { (pkg, value) -> target[pkg] = (target[pkg] ?: 0L) + value }
-                }
-                val weekly = data.weeklyPhraseFrequency
-                    .mapValuesTo(mutableMapOf()) { (_, values) -> values.toMutableMap() }
-                imported.weeklyPhraseFrequency.forEach { (week, values) ->
-                    val target = weekly.getOrPut(week) { mutableMapOf() }
-                    values.forEach { (phrase, value) -> target[phrase] = (target[phrase] ?: 0L) + value }
-                }
-                val hidden = data.hiddenPhrases + imported.hiddenPhrases
-                InputStatsData(
-                    totalCharacters = data.totalCharacters + imported.totalCharacters,
-                    totalCommits = data.totalCommits + imported.totalCommits,
-                    phraseFrequency = phrases.filterKeys { it !in hidden }.entries
-                        .sortedByDescending { it.value }.take(MAX_PHRASES_TO_KEEP)
-                        .associate { it.key to it.value },
-                    dailyCharacters = daily,
-                    hourlyByDay = hourly,
-                    charactersByApp = charactersByApp,
-                    charactersByAppByDay = appsByDay,
-                    weeklyPhraseFrequency = weekly.mapValues { (_, values) ->
-                        values.filterKeys { it !in hidden }
-                    },
-                    hiddenPhrases = hidden
-                )
+                working = WorkingStats.from(imported)
             }
-            pruneWeeklyDetailsLocked()
+            working.updatedAt = System.currentTimeMillis()
+            pruneLocked()
             writeLocked()
+        }
+    }
+
+    private fun mergeLocked(imported: InputStatsData) {
+        val w = working
+        w.hiddenPhrases.addAll(imported.hiddenPhrases)
+        w.totalCharacters += imported.totalCharacters
+        w.totalCommits += imported.totalCommits
+        addCounts(w.phraseFrequency, imported.phraseFrequency)
+        w.phraseFrequency.keys.removeAll { it in w.hiddenPhrases }
+        keepTop(w.phraseFrequency, MAX_PHRASES_TO_KEEP)
+        addCounts(w.dailyCharacters, imported.dailyCharacters)
+        imported.hourlyByDay.forEach { (day, hours) ->
+            addCounts(w.hourlyByDay.getOrPut(day) { HashMap() }, hours)
+        }
+        addCounts(w.charactersByApp, imported.charactersByApp)
+        imported.charactersByAppByDay.forEach { (day, apps) ->
+            addCounts(w.charactersByAppByDay.getOrPut(day) { HashMap() }, apps)
+        }
+        imported.weeklyPhraseFrequency.forEach { (week, values) ->
+            addCounts(w.weeklyPhraseFrequency.getOrPut(week) { HashMap() }, values)
         }
     }
 
     suspend fun clear(mode: ClearMode) = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoadedLocked()
-            data = when (mode) {
-                ClearMode.Counters -> data.copy(
-                    totalCharacters = 0,
-                    totalCommits = 0,
-                    dailyCharacters = emptyMap(),
-                    hourlyByDay = emptyMap(),
-                    charactersByApp = emptyMap(),
-                    charactersByAppByDay = emptyMap()
-                )
-                ClearMode.Phrases -> data.copy(
-                    phraseFrequency = emptyMap(),
-                    weeklyPhraseFrequency = emptyMap(),
-                    hiddenPhrases = emptySet()
-                )
-                ClearMode.All -> InputStatsData()
-            }.copy(updatedAt = System.currentTimeMillis())
+            val w = working
+            when (mode) {
+                ClearMode.Counters -> {
+                    w.totalCharacters = 0
+                    w.totalCommits = 0
+                    w.dailyCharacters.clear()
+                    w.hourlyByDay.clear()
+                    w.charactersByApp.clear()
+                    w.charactersByAppByDay.clear()
+                }
+                ClearMode.Phrases -> {
+                    w.phraseFrequency.clear()
+                    w.weeklyPhraseFrequency.clear()
+                    w.hiddenPhrases.clear()
+                }
+                ClearMode.All -> {
+                    working = WorkingStats()
+                }
+            }
+            working.updatedAt = System.currentTimeMillis()
             writeLocked()
         }
     }
@@ -258,14 +262,11 @@ object InputStatsManager {
         if (normalized.isEmpty()) return@withContext
         mutex.withLock {
             ensureLoadedLocked()
-            data = data.copy(
-                phraseFrequency = data.phraseFrequency - normalized,
-                weeklyPhraseFrequency = data.weeklyPhraseFrequency.mapValues { (_, phrases) ->
-                    phrases - normalized
-                },
-                hiddenPhrases = data.hiddenPhrases + normalized,
-                updatedAt = System.currentTimeMillis()
-            )
+            val w = working
+            w.phraseFrequency.remove(normalized)
+            w.weeklyPhraseFrequency.values.forEach { it.remove(normalized) }
+            w.hiddenPhrases.add(normalized)
+            w.updatedAt = System.currentTimeMillis()
             writeLocked()
         }
     }
@@ -275,63 +276,80 @@ object InputStatsManager {
     private fun ensureLoadedLocked() {
         // Not initialized (user still locked): nothing to load, and statsFile() would throw.
         if (loaded || !::applicationContext.isInitialized) return
-        data = runCatching {
+        val decoded = runCatching {
             val file = statsFile()
             if (file.exists()) json.decodeFromString<InputStatsData>(file.readText()) else InputStatsData()
         }.getOrDefault(InputStatsData())
-        pruneWeeklyDetailsLocked()
+        working = WorkingStats.from(decoded)
+        pruneLocked()
         loaded = true
     }
 
-    private fun pruneWeeklyDetailsLocked() {
+    /**
+     * Drop entries outside the retention windows and cap the rankings. Runs on load, on the first
+     * commit of a new day, and before each write. Never runs per commit.
+     */
+    private fun pruneLocked(today: String = dateKey(0)) {
+        val w = working
+        val oldestDay = dateKey(RETAINED_DAY_COUNT - 1)
         val retainedWeeks = (0 until RETAINED_WEEK_COUNT).map(::weekStartKey).toSet()
         // 日粒度数据（字数/小时/应用）保留最近 35 天，覆盖 30 天月视图
-        val oldestDay = dateKey(RETAINED_DAY_COUNT - 1)
-        val cappedApps = data.charactersByApp.entries
-            .sortedByDescending { it.value }.take(MAX_APP_ENTRIES)
-            .associate { it.key to it.value }
-        data = data.copy(
-            formatVersion = 4,
-            phraseFrequency = data.phraseFrequency.filterKeys { it !in data.hiddenPhrases },
-            dailyCharacters = data.dailyCharacters.filterKeys { it >= oldestDay },
-            hourlyByDay = data.hourlyByDay.filterKeys { it >= oldestDay }
-                .mapValues { (_, hours) -> hours.filterKeys { it in 0..23 } },
-            charactersByApp = cappedApps,
-            charactersByAppByDay = data.charactersByAppByDay.filterKeys { it >= oldestDay }
-                .mapValues { (_, apps) -> apps.filterKeys { it in cappedApps } },
-            weeklyPhraseFrequency = data.weeklyPhraseFrequency
-                .filterKeys { it in retainedWeeks }
-                .mapValues { (_, phrases) ->
-                    phrases.filterKeys { it !in data.hiddenPhrases }.entries
-                        .sortedByDescending { it.value }.take(MAX_WEEKLY_PHRASES)
-                        .associate { it.key to it.value }
-                }
-        )
+        w.phraseFrequency.keys.removeAll { it in w.hiddenPhrases }
+        w.dailyCharacters.keys.removeAll { it < oldestDay }
+        w.hourlyByDay.keys.removeAll { it < oldestDay }
+        w.hourlyByDay.values.forEach { hours -> hours.keys.removeAll { it !in 0..23 } }
+        w.charactersByAppByDay.keys.removeAll { it < oldestDay }
+        keepTop(w.charactersByApp, MAX_APP_ENTRIES)
+        w.charactersByAppByDay.values.forEach { apps -> apps.keys.removeAll { it !in w.charactersByApp } }
+        w.weeklyPhraseFrequency.keys.removeAll { it !in retainedWeeks }
+        w.weeklyPhraseFrequency.values.forEach { phrases ->
+            phrases.keys.removeAll { it in w.hiddenPhrases }
+            keepTop(phrases, MAX_WEEKLY_PHRASES)
+        }
+        lastPrunedDay = today
     }
 
     private fun dateKey(daysAgo: Int): String {
-        val calendar = java.util.Calendar.getInstance().apply {
-            set(java.util.Calendar.HOUR_OF_DAY, 0)
-            set(java.util.Calendar.MINUTE, 0)
-            set(java.util.Calendar.SECOND, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-            add(java.util.Calendar.DAY_OF_YEAR, -daysAgo)
+        val calendar = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_YEAR, -daysAgo)
         }
-        return SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(calendar.time)
+        return dayKey(calendar)
     }
 
+    private fun dayKey(calendar: Calendar): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(calendar.time)
+
     fun weekStartKey(weeksAgo: Int = 0): String {
-        val calendar = java.util.Calendar.getInstance().apply {
-            firstDayOfWeek = java.util.Calendar.MONDAY
+        val calendar = Calendar.getInstance().apply {
+            firstDayOfWeek = Calendar.MONDAY
             minimalDaysInFirstWeek = 4
-            set(java.util.Calendar.HOUR_OF_DAY, 0)
-            set(java.util.Calendar.MINUTE, 0)
-            set(java.util.Calendar.SECOND, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-            val daysSinceMonday = (get(java.util.Calendar.DAY_OF_WEEK) - java.util.Calendar.MONDAY + 7) % 7
-            add(java.util.Calendar.DAY_OF_YEAR, -daysSinceMonday - weeksAgo * 7)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            val daysSinceMonday = (get(Calendar.DAY_OF_WEEK) - Calendar.MONDAY + 7) % 7
+            add(Calendar.DAY_OF_YEAR, -daysSinceMonday - weeksAgo * 7)
         }
-        return SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(calendar.time)
+        return dayKey(calendar)
+    }
+
+    private fun <K> addCount(target: MutableMap<K, Long>, key: K, delta: Long) {
+        target[key] = (target[key] ?: 0L) + delta
+    }
+
+    private fun <K> addCounts(target: MutableMap<K, Long>, source: Map<K, Long>) {
+        source.forEach { (key, value) -> addCount(target, key, value) }
+    }
+
+    /** Keep only the [limit] highest-count entries. No-op while the map is within the limit. */
+    private fun keepTop(map: MutableMap<String, Long>, limit: Int) {
+        if (map.size <= limit) return
+        val keep = map.entries.sortedByDescending { it.value }.take(limit).mapTo(HashSet<String>()) { it.key }
+        map.keys.removeAll { it !in keep }
     }
 
     private fun scheduleFlushLocked() {
@@ -371,10 +389,11 @@ object InputStatsManager {
 
     private fun writeLocked() {
         if (!::applicationContext.isInitialized) return
+        pruneLocked()
         val file = statsFile()
         file.parentFile?.mkdirs()
         val temp = file.resolveSibling("${file.name}.tmp")
-        temp.writeText(json.encodeToString(data))
+        temp.writeText(json.encodeToString(working.toData()))
         if (!temp.renameTo(file)) {
             file.writeText(temp.readText())
             temp.delete()

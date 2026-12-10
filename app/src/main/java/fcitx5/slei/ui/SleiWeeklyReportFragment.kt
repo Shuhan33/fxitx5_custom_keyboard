@@ -112,7 +112,7 @@ class SleiWeeklyReportFragment : Fragment() {
 
         rangeText = TextView(ctx).apply {
             textSize = 14f
-            setTextColor(ContextCompat.getColor(ctx, R.color.grey_700))
+            setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
         }
         content.addView(rangeText, marginParams(top = ctx.dp(16)))
 
@@ -445,12 +445,12 @@ private class HourHeatView(context: Context) : View(context) {
     private var rows: List<Row> = emptyList()
     private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.grey_700)
+        color = ContextCompat.getColor(context, R.color.apple_secondary_label)
         textAlign = Paint.Align.CENTER
         textSize = context.sp(10f)
     }
     private val hourPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.grey_700)
+        color = ContextCompat.getColor(context, R.color.apple_secondary_label)
         textAlign = Paint.Align.CENTER
         textSize = context.sp(10f)
     }

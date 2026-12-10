@@ -5,16 +5,21 @@
 package fcitx5.slei.performance
 
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import org.fcitx.fcitx5.android.BuildConfig
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 object SleiPerformanceMetrics {
+    private const val PERSIST_DELAY_MS = 2_000L
+
     /** Where the InputView shown for a popup came from. */
     private enum class ViewSource(val label: String, val shortLabel: String) {
         COLD("现场构建", "现场"),
@@ -443,7 +448,20 @@ object SleiPerformanceMetrics {
     private fun hasData(): Boolean =
         popupTotal.get() > 0 || inputViewConstructMs.get() >= 0 || viewPrewarmMs.get() >= 0
 
+    /**
+     * Writes the summary to prefs after [PERSIST_DELAY_MS]. Callers run on the popup path (window
+     * shown, view attach), so the write is never inline: calls made while one is pending are
+     * absorbed by it, so at most one write is queued.
+     */
     private fun persistSummary() {
+        if (!persistPending.compareAndSet(false, true)) return
+        persistHandler.postDelayed(persistRunnable, PERSIST_DELAY_MS)
+    }
+
+    private val persistPending = AtomicBoolean(false)
+    private val persistHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val persistRunnable = Runnable {
+        persistPending.set(false)
         runCatching {
             AppPrefs.getInstance().internal.lastPerformanceSummary.setValue(liveSummary())
         }

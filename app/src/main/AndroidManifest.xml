@@ -53,6 +53,11 @@
         <intent>
             <action android:name="android.view.InputMethod" />
         </intent>
+        <!-- Stats app labels: resolve launchable apps under Android 11+ package visibility (no QUERY_ALL_PACKAGES). -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <permission

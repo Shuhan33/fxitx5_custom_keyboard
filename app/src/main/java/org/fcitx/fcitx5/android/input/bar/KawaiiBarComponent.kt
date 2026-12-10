@@ -68,6 +68,7 @@ import org.fcitx.fcitx5.android.input.candidates.expanded.window.GridExpandedCan
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesMode
 import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateComponent
 import org.fcitx.fcitx5.android.input.clipboard.ClipboardWindow
+import fcitx5.slei.privacy.DeviceLockGate
 import org.fcitx.fcitx5.android.input.dependency.UniqueViewComponent
 import org.fcitx.fcitx5.android.input.dependency.context
 import org.fcitx.fcitx5.android.input.dependency.fcitx
@@ -235,7 +236,8 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     @Keep
     private val onClipboardUpdateListener =
         ClipboardManager.OnClipboardUpdateListener {
-            if (!clipboardSuggestion.getValue()) return@OnClipboardUpdateListener
+            // No recent-copy suggestion while the device is locked for privacy.
+            if (!clipboardSuggestion.getValue() || DeviceLockGate.locked) return@OnClipboardUpdateListener
             service.lifecycleScope.launch {
                 if (consumeInternalClipboardSuppression()) return@launch
                 if (it.text.isEmpty() || it.isSuggestionExpired() || it.isSuggestionSuppressed()) {
@@ -324,7 +326,7 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     private fun evalIdleUiState(fromUser: Boolean = false) {
         val newState = when {
             numberRowState == NumberRowState.ForceShow -> IdleUi.State.NumberRow
-            isClipboardFresh && !isCapabilityFlagsPassword -> IdleUi.State.Clipboard
+            isClipboardFresh && !isCapabilityFlagsPassword && !DeviceLockGate.locked -> IdleUi.State.Clipboard
             isInlineSuggestionPresent -> IdleUi.State.InlineSuggestion
             toolbarNumRowOnPassword && isCapabilityFlagsPassword &&
                 !isKeyboardLayoutNumber && numberRowState != NumberRowState.ForceHide -> IdleUi.State.NumberRow
@@ -838,7 +840,7 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     }
 
     override fun onScopeSetupFinished(scope: DynamicScope) {
-        ClipboardManager.lastEntry?.let {
+        ClipboardManager.lastEntry?.takeIf { !DeviceLockGate.locked }?.let {
             val now = System.currentTimeMillis()
             val clipboardTimeout = clipboardItemTimeout.getValue() * 1000L
             if (
@@ -880,7 +882,7 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
             idleUi.inlineSuggestionsBar.clear()
         }
         refreshHideKeyboardVoiceButton()
-        if (clipboardSuggestion.getValue() && !isCapabilityFlagsPassword) {
+        if (clipboardSuggestion.getValue() && !isCapabilityFlagsPassword && !DeviceLockGate.locked) {
             ClipboardManager.refreshPrimaryClipForInput()
         }
         /*

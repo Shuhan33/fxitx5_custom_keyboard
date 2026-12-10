@@ -10,6 +10,10 @@
         <exclude domain="device_database" path="clbdb-wal" />
         <exclude domain="device_database" path="clbdb-shm" />
         <exclude domain="device_database" path="clbdb-journal" />
+        <!-- Typed-text statistics and learned email addresses are personal input history. -->
+        <exclude domain="file" path="slei/input_stats.json" />
+        <exclude domain="file" path="slei/input_stats.json.tmp" />
+        <exclude domain="sharedpref" path="slei_learned_emails.xml" />
         <exclude
             domain="file"
             path="usr" />
@@ -33,6 +37,10 @@
         <exclude domain="device_database" path="clbdb-wal" />
         <exclude domain="device_database" path="clbdb-shm" />
         <exclude domain="device_database" path="clbdb-journal" />
+        <!-- Typed-text statistics and learned email addresses are personal input history. -->
+        <exclude domain="file" path="slei/input_stats.json" />
+        <exclude domain="file" path="slei/input_stats.json.tmp" />
+        <exclude domain="sharedpref" path="slei_learned_emails.xml" />
         <exclude
             domain="file"
             path="usr" />
