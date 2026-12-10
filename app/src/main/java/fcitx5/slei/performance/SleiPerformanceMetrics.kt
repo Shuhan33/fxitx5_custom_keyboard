@@ -39,7 +39,7 @@ object SleiPerformanceMetrics {
         REUSED("复用已有视图", "复用", 'R');
 
         companion object {
-            fun fromCode(code: Char): PopupViewSource? = entries.firstOrNull { it.code == code }
+            fun fromCode(code: Char): PopupViewSource? = values().firstOrNull { it.code == code }
         }
     }
 
