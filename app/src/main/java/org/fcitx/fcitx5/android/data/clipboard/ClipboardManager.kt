@@ -242,6 +242,12 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
 
     fun allEntries() = clbDao.allEntries()
 
+    /** Live (not soft-deleted) entry count read from the database, unlike the cached [itemCount]. */
+    suspend fun liveEntryCount(): Int = clbDao.itemCount()
+
+    /** Live pinned entry count. Read-only; used by the privacy page. */
+    suspend fun pinnedEntryCount(): Int = clbDao.findPinnedIds().size
+
     fun searchEntries(
         query: String,
         category: ClipboardCategory = ClipboardCategory.All

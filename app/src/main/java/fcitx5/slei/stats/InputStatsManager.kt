@@ -189,6 +189,12 @@ object InputStatsManager {
         }
     }
 
+    /** Bytes used by the persisted stats file. 0 when absent or before storage is available. Blocking I/O: call off the main thread. */
+    fun storedFileBytes(): Long {
+        if (!::applicationContext.isInitialized) return 0L
+        return statsFile().takeIf { it.isFile }?.length() ?: 0L
+    }
+
     suspend fun exportTo(output: OutputStream) = withContext(Dispatchers.IO) {
         output.writer(Charsets.UTF_8).use { it.write(json.encodeToString(snapshot())) }
     }

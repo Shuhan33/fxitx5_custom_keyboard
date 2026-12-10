@@ -72,6 +72,15 @@ object EmailSuggestionManager {
         return readList(prefs).asReversed()
     }
 
+    /**
+     * Every stored learned address, newest first, whether or not learning is switched on. Used by the
+     * privacy page so stored data stays visible and deletable after learning is turned off.
+     */
+    fun storedEmails(context: Context): List<String> {
+        val prefs = learnedPrefs(context) ?: return emptyList()
+        return readList(prefs).asReversed()
+    }
+
     /** Whether typed complete addresses are remembered. Defaults to on. */
     fun isLearningEnabled(context: Context): Boolean =
         learnedPrefs(context)?.getBoolean(PREF_LEARNING_ENABLED, true) ?: false
