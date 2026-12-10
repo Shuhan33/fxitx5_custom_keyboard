@@ -962,7 +962,7 @@
     <string name="slei_overview_week_none">上周同期暂无数据</string>
     <string name="slei_overview_streak">连续使用天数</string>
     <string name="slei_overview_days">%1$d 天</string>
-    <string name="slei_overview_days_capped">30+ 天</string>
+    <string name="slei_overview_days_capped">%1$d+ 天</string>
     <string name="slei_overview_avg30">近 30 天日均</string>
     <string name="slei_chart_average">日均 %1$,d</string>
     <string name="slei_chart_tip">%1$s %2$s · %3$,d 字</string>

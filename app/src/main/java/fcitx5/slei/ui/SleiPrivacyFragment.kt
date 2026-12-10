@@ -40,6 +40,7 @@ import org.fcitx.fcitx5.android.clipboardsync.MainService
 import org.fcitx.fcitx5.android.clipboardsync.ui.ClipboardSyncSettingsActivity
 import org.fcitx.fcitx5.android.data.clipboard.ClipboardCategory
 import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.ui.common.PaddingPreferenceFragment
 import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
 import org.fcitx.fcitx5.android.utils.addCategory
@@ -60,6 +61,7 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
     private var statsFileRow: Preference? = null
     private var learningSwitch: SwitchPreferenceCompat? = null
     private var learnedRow: Preference? = null
+    private var clipboardSensitiveAutoDeleteSwitch: SwitchPreferenceCompat? = null
     private var clipboardRow: Preference? = null
     private var syncRow: Preference? = null
     private var crashRow: Preference? = null
@@ -164,6 +166,17 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
 
     private fun PreferenceScreen.addClipboardCategory(ctx: Context) {
         addCategory(R.string.slei_privacy_clipboard_category) {
+            val sensitiveAutoDeletePref = AppPrefs.getInstance().clipboard.clipboardSensitiveAutoDelete
+            clipboardSensitiveAutoDeleteSwitch = SwitchPreferenceCompat(ctx).apply {
+                title = ctx.getString(R.string.clipboard_sensitive_auto_delete)
+                summary = ctx.getString(R.string.clipboard_sensitive_auto_delete_summary)
+                isChecked = sensitiveAutoDeletePref.getValue()
+                setOnPreferenceChangeListener { _, newValue ->
+                    val enabled = newValue as Boolean
+                    runWrite(scopeOrNull()) { sensitiveAutoDeletePref.setValue(enabled) }
+                    true
+                }
+            }.also { addPreference(it) }
             clipboardRow = Preference(ctx).apply {
                 title = ctx.getString(R.string.slei_privacy_clipboard_history)
                 isSelectable = false
@@ -270,7 +283,7 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
         }
         showDestructiveConfirm(ctx, title, message) {
             scope.launch {
-                val removed = withContext(Dispatchers.IO + NonCancellable) { purgeClipboard(skipPinned) }
+                val removed = withContext(Dispatchers.IO + NonCancellable) { purgeClipboard(ctx, skipPinned) }
                 Toast.makeText(
                     ctx,
                     ctx.getString(R.string.slei_privacy_clipboard_cleared, removed),
@@ -285,8 +298,12 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
      * Soft-deletes the matching entries, then hard-deletes soft-deleted rows. There is no undo on
      * this page. The keyboard window's own undo snackbar is not consulted.
      */
-    private suspend fun purgeClipboard(skipPinned: Boolean): Int {
+    private suspend fun purgeClipboard(ctx: Context, skipPinned: Boolean): Int {
+        val suppressedContents = ClipboardManager.remoteSuppressionContents(ClipboardCategory.All, skipPinned)
         val removed = ClipboardManager.deleteAll(ClipboardCategory.All, skipPinned)
+        if (removed.isNotEmpty()) {
+            MainService.suppressRemoteClipboardContents(ctx, suppressedContents)
+        }
         ClipboardManager.realDelete()
         return removed.size
     }
@@ -431,6 +448,9 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
             learnedCount = safely(0) { EmailSuggestionManager.storedEmails(ctx).size },
             clipboardTotal = clipboardTotal,
             clipboardPinned = clipboardPinned,
+            clipboardSensitiveAutoDeleteEnabled = safely(true) {
+                AppPrefs.getInstance().clipboard.clipboardSensitiveAutoDelete.getValue()
+            },
             syncOn = safely(false) { MainService.shouldAutoStart(ctx) },
             crashCount = safely(0) { crashReportFiles(ctx).size },
         )
@@ -442,6 +462,7 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
         statsOverview?.summary = ctx.getString(R.string.slei_privacy_stats_summary, s.totalCharacters, s.phraseCount)
         statsFileRow?.summary = Formatter.formatShortFileSize(ctx, s.statsFileBytes)
         learningSwitch?.isChecked = s.learningEnabled
+        clipboardSensitiveAutoDeleteSwitch?.isChecked = s.clipboardSensitiveAutoDeleteEnabled
         learnedRow?.summary = if (s.learnedCount == 0) {
             ctx.getString(R.string.slei_learned_emails_empty)
         } else {
@@ -504,6 +525,7 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
         val learnedCount: Int,
         val clipboardTotal: Int,
         val clipboardPinned: Int,
+        val clipboardSensitiveAutoDeleteEnabled: Boolean,
         val syncOn: Boolean,
         val crashCount: Int,
     )

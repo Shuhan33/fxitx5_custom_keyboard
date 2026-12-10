@@ -327,7 +327,7 @@ class SleiWeeklyReportFragment : Fragment() {
 
         val streak = consecutiveDays(daily, today)
         streakValue.text = if (streak >= RETAINED_DAYS) {
-            getString(R.string.slei_overview_days_capped)
+            getString(R.string.slei_overview_days_capped, RETAINED_DAYS)
         } else {
             getString(R.string.slei_overview_days, streak)
         }
@@ -773,7 +773,7 @@ class SleiWeeklyReportFragment : Fragment() {
 
     private companion object {
         val WEEKDAY_LABELS = listOf("一", "二", "三", "四", "五", "六", "日")
-        // 与 InputStatsManager 保留的日粒度天数一致（35 天）；达到上限时显示 “30+ 天”。
+        // 与 InputStatsManager 保留的日粒度天数一致（35 天）；达到上限时显示保留天数加号。
         const val RETAINED_DAYS = 35
         const val APP_ROW_LIMIT = 8
     }
