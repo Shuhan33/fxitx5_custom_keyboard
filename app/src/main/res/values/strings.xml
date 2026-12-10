@@ -941,4 +941,7 @@
     <string name="slei_stats_hours_total">近 7 天共输入 %1$,d 个字</string>
     <string name="slei_stats_apps_none">近 30 天暂无按应用统计的数据</string>
     <string name="slei_stats_apps_range">近 30 天按输入字数排序的应用</string>
+    <string name="clipboard_sync_cleartext_warning">当前服务器使用未加密的 HTTP，剪贴内容和密码可能在网络上被截获</string>
+    <string name="clipboard_sync_capture_sensitive_skipped">剪贴板内容被标记为敏感（如密码），未同步</string>
+    <string name="clipboard_sync_server_address_required">请先填写同步服务器地址</string>
 </resources>
