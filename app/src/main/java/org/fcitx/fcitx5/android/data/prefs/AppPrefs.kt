@@ -81,6 +81,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             int("clipboard_suggestion_impression_count", 0)
         // plain-text snapshot of the last performance summary (previous process)
         val lastPerformanceSummary = string("last_performance_summary", "")
+        // compact popup history ("v1|wall,durMs,ordinal,code;...") so the diagnostics chart survives restarts
+        val performancePopupSamples = string("performance_popup_samples", "")
         // set by in-app diagnostics copies so the clipboard suggestion skips them
         val suppressNextClipboardSuggestion = bool("suppress_next_clipboard_suggestion", false)
     }

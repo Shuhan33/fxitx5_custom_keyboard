@@ -4,4 +4,10 @@
     <color name="apple_label">#FFFFFF</color>
     <color name="apple_separator">#38383A</color>
     <color name="apple_secondary_label">#98989F</color>
+    <color name="apple_orange">#FF9F0A</color>
+    <color name="apple_green">#30D158</color>
+    <color name="apple_red">#FF453A</color>
+    <color name="apple_purple">#BF5AF2</color>
+    <color name="apple_teal">#40C8E0</color>
+    <color name="apple_indigo">#5E5CE6</color>
 </resources>

@@ -19,4 +19,10 @@
     <color name="apple_blue">#007AFF</color>
     <color name="apple_separator">#C6C6C8</color>
     <color name="apple_secondary_label">#8A8A8E</color>
+    <color name="apple_orange">#FF9500</color>
+    <color name="apple_green">#34C759</color>
+    <color name="apple_red">#FF3B30</color>
+    <color name="apple_purple">#AF52DE</color>
+    <color name="apple_teal">#30B0C7</color>
+    <color name="apple_indigo">#5856D6</color>
 </resources>
