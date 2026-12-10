@@ -949,4 +949,6 @@
     <string name="slei_stats_hours_total">近 7 天共输入 %1$,d 个字</string>
     <string name="slei_stats_apps_none">近 30 天暂无按应用统计的数据</string>
     <string name="slei_stats_apps_range">近 30 天按输入字数排序的应用</string>
+    <string name="clipboard_sensitive_auto_delete">敏感内容仅短暂保留</string>
+    <string name="clipboard_sensitive_auto_delete_summary">复制后 60 秒自动删除敏感内容（已置顶的除外）</string>
 </resources>

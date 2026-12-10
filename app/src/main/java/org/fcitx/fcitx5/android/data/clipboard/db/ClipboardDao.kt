@@ -212,4 +212,23 @@ interface ClipboardDao {
 
     @Query("DELETE FROM ${ClipboardEntry.TABLE_NAME} WHERE deleted=1")
     suspend fun realDelete()
+
+    @Query("SELECT * FROM ${ClipboardEntry.TABLE_NAME} WHERE sensitive=1 AND pinned=0")
+    suspend fun getAllUnpinnedSensitiveEntries(): List<ClipboardEntry>
+
+    /**
+     * Hard-deletes one unpinned sensitive entry, but only if its timestamp has not been refreshed
+     * (re-copy or paste) since the caller scheduled the expiry.
+     */
+    @Query(
+        "DELETE FROM ${ClipboardEntry.TABLE_NAME} " +
+            "WHERE id=:id AND timestamp<=:timestamp AND sensitive=1 AND pinned=0"
+    )
+    suspend fun deleteSensitiveIfExpired(id: Int, timestamp: Long): Int
+
+    @Query(
+        "DELETE FROM ${ClipboardEntry.TABLE_NAME} " +
+            "WHERE timestamp<=:timestamp AND sensitive=1 AND pinned=0"
+    )
+    suspend fun deleteSensitiveExpiredBefore(timestamp: Long): Int
 }
