@@ -70,6 +70,7 @@ internal class BarChartView(context: Context) : View(context) {
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var dragging = false
     private var downX = 0f
+    private var downY = 0f
 
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.apple_blue)
