@@ -105,3 +105,6 @@ lint/tmp/
 
 ### Kotlin ###
 .kotlin/
+
+# Personal, non-redistributed data (e.g. third-party misreading word lists)
+/local-data/
