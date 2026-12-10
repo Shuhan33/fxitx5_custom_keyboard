@@ -134,6 +134,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var appliedCandidatePagingMode: Int? = null
     private var candidatePagingModeJob: Job? = null
     private var emailSuggestionActive = false
+    private var emailFinishLearningDone = false
 
     /**
      * Marks if we're in a critical input lifecycle phase to delay theme changes and avoid race conditions.
@@ -986,10 +987,55 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
         val beforeCursor = runCatching { ic.getTextBeforeCursor(320, 0)?.toString().orEmpty() }
             .getOrDefault("")
-        val combined = beforeCursor + composingSuffix
-        val suggestions = EmailSuggestionManager.suggestions(this, combined)
-        emailSuggestionActive = EmailSuggestionManager.hasActivePrefix(combined)
+        val committedBeforeCursor = committedEmailText(beforeCursor, composingSuffix)
+        val activeComposingText = composingSuffix.ifEmpty { composingText.toString() }
+        val suggestionText = if (
+            activeComposingText.isNotEmpty() && !beforeCursor.endsWith(activeComposingText)
+        ) {
+            committedBeforeCursor + activeComposingText
+        } else {
+            beforeCursor
+        }
+        val suggestions = EmailSuggestionManager.suggestions(
+            this,
+            suggestionText,
+            committedBeforeCursor,
+        )
+        emailSuggestionActive = EmailSuggestionManager.hasActivePrefix(suggestionText)
         inputView?.post { inputView?.showEmailSuggestions(suggestions) }
+    }
+
+    /** Remove the inline composing portion from the editor text before it can be learned. */
+    private fun committedEmailText(beforeCursor: String, composingSuffix: String = ""): String {
+        if (composing.isNotEmpty()) {
+            val composingLength = composing.end - composing.start
+            val visibleLength = (selection.latest.start - composing.start).coerceIn(0, composingLength)
+            val visibleComposingText = composingText.toString().take(visibleLength)
+            if (visibleComposingText.isNotEmpty() && beforeCursor.endsWith(visibleComposingText)) {
+                return beforeCursor.dropLast(visibleComposingText.length)
+            }
+        }
+        if (composingSuffix.isNotEmpty() && beforeCursor.endsWith(composingSuffix)) {
+            return beforeCursor.dropLast(composingSuffix.length)
+        }
+        return beforeCursor
+    }
+
+    private fun learnEmailOnInputFinishIfAllowed() {
+        if (emailFinishLearningDone) return
+        if (
+            DeviceLockGate.locked ||
+            capabilityFlags.has(CapabilityFlag.Password) ||
+            capabilityFlags.has(CapabilityFlag.Sensitive)
+        ) return
+        val ic = currentInputConnection ?: return
+        val beforeCursor = runCatching { ic.getTextBeforeCursor(320, 0)?.toString().orEmpty() }
+            .getOrNull() ?: return
+        emailFinishLearningDone = true
+        EmailSuggestionManager.learnOnFinish(
+            this,
+            committedEmailText(beforeCursor).takeLast(320),
+        )
     }
 
     fun setVoiceComposingText(text: String) {
@@ -1714,6 +1760,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             selection.resetTo(attribute.initialSelStart, attribute.initialSelEnd)
             resetComposingState()
             emailSuggestionActive = false
+            emailFinishLearningDone = false
             val flags = CapabilityFlags.fromEditorInfo(attribute)
             capabilityFlags = flags
             inputDeviceManager.notifyOnStartInput(attribute)
@@ -2116,6 +2163,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         // Commit a pending Japanese composition while the old input connection is still valid
         // and leave Japanese mode, keeping the fcitx input method that remained underneath.
         localComposer?.finishSession()
+        if (finishingInput) learnEmailOnInputFinishIfAllowed()
         InputStatsManager.flush()
         inputDeviceManager.onFinishInputView()
         currentInputConnection?.apply {
@@ -2138,6 +2186,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         discardPreparedViews()
         inputView?.cancelOngoingKeyActions()
         localComposer?.finishSession()
+        learnEmailOnInputFinishIfAllowed()
         InputStatsManager.flush()
         val inputSessionGeneration = this.inputSessionGeneration
         postFcitxSessionJob(inputSessionGeneration) {

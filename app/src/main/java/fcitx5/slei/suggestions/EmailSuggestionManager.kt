@@ -21,17 +21,31 @@ object EmailSuggestionManager {
 
     private const val KEY_EMAILS = "emails"
     private const val KEY_MIGRATED = "migrated_from_default_prefs"
+    private const val KEY_CLEANUP_MIGRATED = "email_list_cleanup_v1"
     private const val LEGACY_KEY = "slei_learned_email_addresses"
 
     private val completeEmail = Regex(
         "[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\\.[A-Za-z]{2,}"
     )
+    private val finishedEmail = Regex("""${completeEmail.pattern}(?=\s|[,;，；。)>"'])""")
     private val emailPrefix = Regex("[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]*$")
+    private val localPart = Regex("[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*")
+    private val emailDomainLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+    private val commonGenericTlds = setOf(
+        "com", "net", "org", "edu", "gov", "mil", "int", "info", "biz", "io", "ai", "app",
+        "dev", "me", "co", "cn", "uk", "ca", "us", "jp", "de", "fr", "au", "nz", "kr",
+        "tw", "hk", "sg", "in", "ru", "br", "es", "it", "nl", "se", "ch", "eu", "xyz",
+        "online", "site", "top", "tech", "store", "cloud", "email", "mail", "live",
+    )
 
-    fun suggestions(context: Context, textBeforeCursor: String): List<EmailSuggestion> {
+    fun suggestions(
+        context: Context,
+        textBeforeCursor: String,
+        committedTextForLearning: String = textBeforeCursor,
+    ): List<EmailSuggestion> {
         // Locked (before first unlock): no learning, no reading of credential-encrypted prefs.
         if (context.isUserLocked) return emptyList()
-        rememberCompletedEmails(context, textBeforeCursor)
+        rememberCompletedEmails(context, committedTextForLearning)
         val token = emailPrefix.find(textBeforeCursor.takeLast(160))?.value ?: return emptyList()
         val at = token.lastIndexOf('@')
         if (at <= 0) return emptyList()
@@ -102,7 +116,18 @@ object EmailSuggestionManager {
 
     private fun rememberCompletedEmails(context: Context, text: String) {
         if (!isLearningEnabled(context)) return
-        val found = completeEmail.findAll(text.takeLast(320)).map { it.value }.distinct().toList()
+        rememberEmails(context, extractFinishedAddresses(text))
+    }
+
+    /** Learn terminated addresses plus one valid address ending at the cursor when the session ends. */
+    fun learnOnFinish(context: Context, textBeforeCursor: String) {
+        if (!isLearningEnabled(context)) return
+        val text = textBeforeCursor.takeLast(MAX_EMAIL_CONTEXT_CHARS)
+        val found = (extractFinishedAddresses(text) + listOfNotNull(extractTrailingAddress(text))).distinct()
+        rememberEmails(context, found)
+    }
+
+    private fun rememberEmails(context: Context, found: List<String>) {
         if (found.isEmpty()) return
         val prefs = learnedPrefs(context) ?: return
         val existing = readList(prefs)
@@ -121,7 +146,15 @@ object EmailSuggestionManager {
         val prefs = context.applicationContext
             .getSharedPreferences(LEARNED_PREFS_FILE, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_MIGRATED, false)) migrateLegacy(context, prefs)
+        if (!prefs.getBoolean(KEY_CLEANUP_MIGRATED, false)) cleanupStoredEmails(prefs)
         return prefs
+    }
+
+    private fun cleanupStoredEmails(prefs: SharedPreferences) {
+        val existing = readList(prefs)
+        val cleaned = cleanupEmails(existing)
+        if (cleaned != existing) writeList(prefs, cleaned)
+        prefs.edit().putBoolean(KEY_CLEANUP_MIGRATED, true).apply()
     }
 
     private fun migrateLegacy(context: Context, prefs: SharedPreferences) {
@@ -143,8 +176,70 @@ object EmailSuggestionManager {
         prefs.edit().putString(KEY_EMAILS, emails.joinToString("\n")).apply()
     }
 
+    internal fun extractFinishedAddresses(text: String): List<String> =
+        finishedEmail.findAll(text.takeLast(MAX_EMAIL_CONTEXT_CHARS))
+            .map { it.value }
+            .filter(::isValidEmail)
+            .distinct()
+
+    internal fun extractTrailingAddress(text: String): String? {
+        val tail = text.takeLast(MAX_EMAIL_CONTEXT_CHARS)
+        return completeEmail.findAll(tail)
+            .lastOrNull { it.range.last == tail.lastIndex }
+            ?.value
+            ?.takeIf(::isValidEmail)
+    }
+
+    internal fun isValidEmail(email: String): Boolean {
+        val at = email.indexOf('@')
+        if (at <= 0 || at != email.lastIndexOf('@')) return false
+        val local = email.substring(0, at)
+        val domain = email.substring(at + 1)
+        if (local.length > 64 || !localPart.matches(local) || local.startsWith('.') || local.endsWith('.') || ".." in local) {
+            return false
+        }
+        if (domain.length > 253) return false
+        val labels = domain.split('.')
+        if (labels.size < 2 || labels.any { it.length > 63 || !emailDomainLabel.matches(it) }) return false
+        val tld = labels.last()
+        val validTld = (tld.length == 2 && tld.all { it.isLetter() }) ||
+            tld.lowercase() in commonGenericTlds
+        if (!validTld) return false
+        return labels.none(::hasImmediatelyRepeatedSegment)
+    }
+
+    /** Preserve original order while dropping invalid, doubled, and strict same-local domain prefixes. */
+    internal fun cleanupEmails(emails: List<String>): List<String> {
+        val valid = emails.mapIndexedNotNull { index, email ->
+            if (isValidEmail(email)) {
+                val at = email.indexOf('@')
+                index to (email.substring(0, at) to email.substring(at + 1))
+            } else {
+                null
+            }
+        }
+        return valid.filter { (index, parts) ->
+            valid.none { (otherIndex, otherParts) ->
+                index != otherIndex &&
+                    parts.first.equals(otherParts.first, ignoreCase = true) &&
+                    otherParts.second.length > parts.second.length &&
+                    otherParts.second.startsWith(parts.second, ignoreCase = true)
+            }
+        }.map { (index, _) -> emails[index] }
+    }
+
+    private fun hasImmediatelyRepeatedSegment(value: String): Boolean {
+        for (segmentLength in 3..(value.length / 2)) {
+            for (start in 0..(value.length - 2 * segmentLength)) {
+                if (value.regionMatches(start, value, start + segmentLength, segmentLength, ignoreCase = true)) return true
+            }
+        }
+        return false
+    }
+
     private const val MAX_DOMAINS = 30
     private const val MAX_LEARNED_EMAILS = 50
     private const val MAX_SUGGESTIONS = 8
+    private const val MAX_EMAIL_CONTEXT_CHARS = 320
     private val DOMAIN = Regex("(?i)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.[a-z]{2,}")
 }
