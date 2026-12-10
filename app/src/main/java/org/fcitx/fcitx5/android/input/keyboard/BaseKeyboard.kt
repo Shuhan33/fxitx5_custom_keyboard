@@ -45,6 +45,8 @@ import fcitx5.slei.performance.SleiPerformanceMetrics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.core.AuxBarAction
+import org.fcitx.fcitx5.android.core.CapabilityFlag
+import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxKeyMapping
 import org.fcitx.fcitx5.android.core.InputMethodEntry
 import org.fcitx.fcitx5.android.core.KeyState
@@ -121,6 +123,14 @@ abstract class BaseKeyboard(
     private val shiftScanCode by lazy { mapFcitxToScanCode("Shift_L", shiftKeyCode) }
 
     private val popupOnKeyPress by prefs.keyboard.popupOnKeyPress
+
+    /**
+     * Key press previews are hidden in password fields so bystanders cannot read typed characters.
+     * Long-press alternatives are unaffected. Reads a flag captured per input session, not per touch.
+     */
+    private fun shouldShowKeyPressPreview(): Boolean =
+        popupOnKeyPress && !PasswordInputSession.isPasswordField
+
     private val expandKeypressArea by prefs.keyboard.expandKeypressArea
     private val swipeSymbolDirection by prefs.keyboard.swipeSymbolDirection
 
@@ -1957,7 +1967,7 @@ abstract class BaseKeyboard(
                     val oldOnGestureListener = view.onGestureListener ?: OnGestureListener.Empty
                     view.onGestureListener = OnGestureListener { currentView, event ->
                         currentView as KeyView
-                        if (popupOnKeyPress) {
+                        if (shouldShowKeyPressPreview()) {
                             when (event.type) {
                                 GestureType.Down -> onPopupAction(
                                     PopupAction.PreviewAction(currentView.id, it.content, currentView.bounds)
@@ -1982,7 +1992,7 @@ abstract class BaseKeyboard(
                     val oldOnGestureListener = view.onGestureListener ?: OnGestureListener.Empty
                     view.onGestureListener = OnGestureListener { currentView, event ->
                         currentView as KeyView
-                        if (popupOnKeyPress) {
+                        if (shouldShowKeyPressPreview()) {
                             when (event.type) {
                                 GestureType.Down -> onPopupAction(
                                     PopupAction.PreviewAction(currentView.id, it.content, currentView.bounds)
@@ -3272,5 +3282,20 @@ class AuxBarKeyAdapter(
 
     init {
         setHasStableIds(true)
+    }
+}
+
+/**
+ * Whether the focused editor is a password field, captured once per input session from the
+ * editor's capability flags (see [CapabilityFlags.fromEditorInfo], which also covers numeric
+ * password variations). Shared by every [BaseKeyboard], including the number row in the bar.
+ */
+object PasswordInputSession {
+    @Volatile
+    var isPasswordField: Boolean = false
+        private set
+
+    fun update(capFlags: CapabilityFlags) {
+        isPasswordField = capFlags.has(CapabilityFlag.Password)
     }
 }

@@ -491,6 +491,8 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
     }
 
     override fun onStartInput(info: EditorInfo, capFlags: CapabilityFlags) {
+        // Once per input session: suppress key press previews for password editors.
+        PasswordInputSession.update(capFlags)
         // Every newly shown keyboard starts from lowercase, regardless of the previous
         // editor's one-shot Shift, Chinese Shift latch, or macro Caps Lock state.
         service.setVirtualShiftLockState(false)
