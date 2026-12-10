@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="clipboard_sensitive_auto_delete">Keep sensitive clips briefly</string>
-    <string name="clipboard_sensitive_auto_delete_summary">Delete sensitive clips 60 seconds after copying unless pinned</string>
-</resources>
