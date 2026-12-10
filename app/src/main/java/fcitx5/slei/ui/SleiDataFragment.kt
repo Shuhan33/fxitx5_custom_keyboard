@@ -167,6 +167,10 @@ class SleiDataFragment : PaddingPreferenceFragment() {
                     R.string.slei_performance_copy_summary
                 ) { copyPerformanceReport() }
                 addPreference(
+                    R.string.slei_performance_detail,
+                    R.string.slei_performance_detail_summary
+                ) { navigateWithAnim(SettingsRoute.SleiPerformance) }
+                addPreference(
                     R.string.slei_crash_last,
                     R.string.slei_crash_last_summary
                 ) { openLastCrashReport() }
