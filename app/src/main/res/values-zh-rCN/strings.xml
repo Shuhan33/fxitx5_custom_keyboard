@@ -945,4 +945,27 @@
     <string name="slei_stats_apps_range">近 30 天按输入字数排序的应用</string>
     <string name="clipboard_sensitive_auto_delete">敏感内容仅短暂保留</string>
     <string name="clipboard_sensitive_auto_delete_summary">复制后 60 秒自动删除敏感内容（已置顶的除外）</string>
+    <string name="slei_overview_today">今天字数</string>
+    <string name="slei_overview_week">本周字数</string>
+    <string name="slei_overview_week_up">较上周同期 ↑ %1$d%%</string>
+    <string name="slei_overview_week_down">较上周同期 ↓ %1$d%%</string>
+    <string name="slei_overview_week_flat">与上周同期持平</string>
+    <string name="slei_overview_week_none">上周同期暂无数据</string>
+    <string name="slei_overview_streak">连续使用天数</string>
+    <string name="slei_overview_days">%1$d 天</string>
+    <string name="slei_overview_days_capped">30+ 天</string>
+    <string name="slei_overview_avg30">近 30 天日均</string>
+    <string name="slei_chart_average">日均 %1$,d</string>
+    <string name="slei_chart_tip">%1$s %2$s · %3$,d 字</string>
+    <string name="slei_chart_desc">%1$s 至 %2$s，共 %3$,d 字，日均 %4$,d 字</string>
+    <string name="slei_heat_tip">%1$s %2$d 时 · %3$,d 字</string>
+    <string name="slei_heat_desc">近 7 天各时段输入热力图，共 %1$,d 字。颜色越深，该时段输入越多</string>
+    <string name="slei_heat_legend_less">少</string>
+    <string name="slei_heat_legend_more">多</string>
+    <string name="slei_apps_other">其他</string>
+    <string name="slei_app_value">%1$,d 字 · %2$d%%</string>
+    <string name="slei_app_row_desc">%1$s，%2$,d 字，占 %3$d%%</string>
+    <string name="slei_report_empty_title">还没有输入记录</string>
+    <string name="slei_report_empty_hint">开始打字后，这里会显示你的输入统计。统计只保存在本机。</string>
+    <string name="slei_report_collection_off">统计记录已关闭，以下仅显示已保存的数据。</string>
 </resources>
