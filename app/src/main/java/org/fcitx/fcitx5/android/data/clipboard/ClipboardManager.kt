@@ -15,6 +15,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,6 +78,14 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
             clipboardManager.removePrimaryClipChangedListener(this)
         }
     }
+
+    /**
+     * Sensitive clips (ClipDescription.EXTRA_IS_SENSITIVE) are still stored so the masked
+     * recent-copy hint works, but are removed after [SENSITIVE_RETENTION_MS] unless pinned.
+     */
+    private const val SENSITIVE_RETENTION_MS = 60_000L
+
+    private val sensitiveAutoDeletePref = AppPrefs.getInstance().clipboard.clipboardSensitiveAutoDelete
 
     private val localLimitPref = AppPrefs.getInstance().clipboard.clipboardHistoryLimitLocal
     private val remoteLimitPref = AppPrefs.getInstance().clipboard.clipboardHistoryLimitRemote
@@ -191,6 +200,7 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
                     updateLastEntry(updated)
                 }
                 clbDao.updateTime(it.id, normalizedEntry.timestamp)
+                scheduleSensitiveExpiry(updated)
                 updated
             } ?: run {
                 val insertedEntry = clbDb.withTransaction {
@@ -203,6 +213,7 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
                     updateLastEntry(insertedEntry)
                 }
                 updateItemCount()
+                scheduleSensitiveExpiry(insertedEntry)
                 insertedEntry
             }
         } catch (exception: Exception) {
@@ -227,7 +238,11 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
         localLimitPref.registerOnChangeListener(limitListener)
         remoteLimitPref.registerOnChangeListener(limitListener)
         mediaLimitPref.registerOnChangeListener(limitListener)
-        launch { updateItemCount() }
+        launch {
+            // runs in both app and IME process start; removes sensitive clips left by process death
+            purgeStaleSensitiveEntries()
+            updateItemCount()
+        }
     }
 
     suspend fun get(id: Int) = clbDao.get(id)
@@ -271,10 +286,52 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
 
     suspend fun pin(id: Int) = clbDao.updatePinStatus(id, true)
 
-    suspend fun unpin(id: Int) = clbDao.updatePinStatus(id, false)
+    suspend fun unpin(id: Int) {
+        clbDao.updatePinStatus(id, false)
+        // an unpinned sensitive clip is subject to the auto-delete window again
+        clbDao.get(id)?.let { scheduleSensitiveExpiry(it) }
+    }
 
     suspend fun markUsed(id: Int, timestamp: Long = System.currentTimeMillis()) {
         clbDao.updateTime(id, timestamp)
+        clbDao.get(id)?.let { scheduleSensitiveExpiry(it) }
+    }
+
+    /**
+     * Schedules removal of an unpinned sensitive entry [SENSITIVE_RETENTION_MS] after its timestamp.
+     * A later re-copy or use refreshes the timestamp and schedules its own job, so this earlier job
+     * becomes a no-op (see [ClipboardDao.deleteSensitiveIfExpired]).
+     */
+    private fun scheduleSensitiveExpiry(entry: ClipboardEntry) {
+        if (!entry.sensitive || entry.pinned || entry.id <= 0) return
+        if (!sensitiveAutoDeletePref.getValue()) return
+        val id = entry.id
+        val timestamp = entry.timestamp
+        launch {
+            val remaining = timestamp + SENSITIVE_RETENTION_MS - System.currentTimeMillis()
+            if (remaining > 0) delay(remaining)
+            deleteExpiredSensitiveEntry(id, timestamp)
+        }
+    }
+
+    private suspend fun deleteExpiredSensitiveEntry(id: Int, timestamp: Long) {
+        if (!sensitiveAutoDeletePref.getValue()) return
+        if (clbDao.deleteSensitiveIfExpired(id, timestamp) > 0) {
+            if (lastEntry?.id == id) {
+                clearLastEntry()
+            }
+            updateItemCount()
+        }
+    }
+
+    private suspend fun purgeStaleSensitiveEntries() {
+        if (!sensitiveAutoDeletePref.getValue()) return
+        val cutoff = System.currentTimeMillis() - SENSITIVE_RETENTION_MS
+        if (clbDao.deleteSensitiveExpiredBefore(cutoff) > 0) {
+            Timber.d("Removed stale sensitive clipboard entries on start")
+        }
+        // entries younger than the window may survive a process death: re-arm their expiry
+        clbDao.getAllUnpinnedSensitiveEntries().forEach { scheduleSensitiveExpiry(it) }
     }
 
     suspend fun updateText(id: Int, text: String) {

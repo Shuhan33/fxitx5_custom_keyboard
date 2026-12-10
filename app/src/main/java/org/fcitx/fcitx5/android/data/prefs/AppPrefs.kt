@@ -550,6 +550,12 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val clipboardMaskSensitive = switch(
             R.string.clipboard_mask_sensitive, "clipboard_mask_sensitive", true
         ) { clipboardListening.getValue() }
+        val clipboardSensitiveAutoDelete = switch(
+            R.string.clipboard_sensitive_auto_delete,
+            "clipboard_sensitive_auto_delete",
+            true,
+            R.string.clipboard_sensitive_auto_delete_summary
+        ) { clipboardListening.getValue() }
     }
 
     inner class Symbols : ManagedPreferenceCategory(R.string.emoji_and_symbols, sharedPreferences) {
