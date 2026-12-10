@@ -5,33 +5,43 @@
 package fcitx5.slei.ui
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.util.TypedValue
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import fcitx5.slei.stats.InputStatsData
 import fcitx5.slei.stats.InputStatsManager
+import fcitx5.slei.ui.charts.BarChartView
+import fcitx5.slei.ui.charts.HourHeatView
+import fcitx5.slei.ui.charts.dp
+import fcitx5.slei.ui.charts.heatAlpha
+import fcitx5.slei.ui.charts.resolveColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.max
+import kotlin.math.abs
 
 /**
- * 输入数据报表：本周 / 近 30 天趋势 / 近 7 天小时热力 / 近 30 天应用排行。
+ * 输入数据报表：概览 / 本周 / 近 30 天趋势 / 近 7 天小时热力 / 近 30 天应用排行。
+ * 只读取 [InputStatsManager.snapshot]，不修改统计数据。
  */
 class SleiWeeklyReportFragment : Fragment() {
     private enum class Tab(val labelRes: Int) {
@@ -41,20 +51,37 @@ class SleiWeeklyReportFragment : Fragment() {
         Apps(R.string.slei_stats_tab_apps)
     }
 
-    private lateinit var rangeText: TextView
-    private lateinit var totalText: TextView
-    private lateinit var topWordsTitle: TextView
-    private lateinit var topWordsText: TextView
-    private lateinit var chart: BarChartView
-    private lateinit var heat: HourHeatView
-    private lateinit var appsText: TextView
+    private class AppInfo(val label: String, val icon: Drawable?)
+
+    private lateinit var overviewCard: LinearLayout
+    private lateinit var todayValue: TextView
+    private lateinit var weekValue: TextView
+    private lateinit var weekChange: TextView
+    private lateinit var streakValue: TextView
+    private lateinit var avgValue: TextView
+    private lateinit var emptyCard: LinearLayout
+    private lateinit var collectionOffNote: TextView
+    private lateinit var tabsRow: LinearLayout
     private lateinit var tabButtons: List<TextView>
     private lateinit var weekSubSelector: LinearLayout
     private lateinit var weekSubButtons: List<TextView>
+    private lateinit var rangeText: TextView
+    private lateinit var chart: BarChartView
+    private lateinit var heat: HourHeatView
+    private lateinit var heatLegend: LinearLayout
+    private lateinit var totalText: TextView
+    private lateinit var topWordsTitle: TextView
+    private lateinit var topWordsText: TextView
+    private lateinit var appsContainer: LinearLayout
+
     private var snapshot = InputStatsData()
+    private var snapshotLoaded = false
     private var selectedTab = Tab.Week
     private var selectedWeeksAgo = 0
-    private val appLabels = mutableMapOf<String, String>()
+    // 应用页异步加载的代次号：切换标签或重绘后，旧任务的结果被丢弃。
+    private var appsRenderToken = 0
+    // 应用图标与名称缓存，仅在主线程读写。
+    private val appCache = HashMap<String, AppInfo>()
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
         val ctx = requireContext()
@@ -71,34 +98,51 @@ class SleiWeeklyReportFragment : Fragment() {
             setTextColor(ContextCompat.getColor(ctx, R.color.apple_label))
         })
 
-        val tabs = LinearLayout(ctx).apply {
+        overviewCard = buildOverviewCard(ctx)
+        content.addView(overviewCard, marginParams(top = ctx.dp(16)))
+
+        emptyCard = buildEmptyCard(ctx)
+        emptyCard.visibility = View.GONE
+        content.addView(emptyCard, marginParams(top = ctx.dp(16)))
+
+        collectionOffNote = TextView(ctx).apply {
+            text = getString(R.string.slei_report_collection_off)
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
+            visibility = View.GONE
+        }
+        content.addView(collectionOffNote, marginParams(top = ctx.dp(12)))
+
+        tabsRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(ctx.resolveColor(android.R.attr.colorBackgroundFloating), ctx.dp(10).toFloat())
         }
-        tabButtons = Tab.values().map { tab ->
+        tabButtons = Tab.entries.map { tab ->
             TextView(ctx).apply {
                 text = getString(tab.labelRes)
                 textSize = 14f
                 gravity = Gravity.CENTER
+                minHeight = ctx.dp(44)
                 setPadding(ctx.dp(8), ctx.dp(9), ctx.dp(8), ctx.dp(9))
                 setOnClickListener {
                     selectedTab = tab
                     render()
                 }
-            }.also { tabs.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
+            }.also { tabsRow.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
         }
-        content.addView(tabs, marginParams(top = ctx.dp(16)))
+        content.addView(tabsRow, marginParams(top = ctx.dp(16)))
 
         weekSubSelector = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(ctx.resolveColor(android.R.attr.colorBackgroundFloating), ctx.dp(10).toFloat())
         }
-        val labels = listOf(R.string.slei_this_week, R.string.slei_last_week, R.string.slei_two_weeks_ago)
-        weekSubButtons = labels.mapIndexed { index, label ->
+        val weekLabels = listOf(R.string.slei_this_week, R.string.slei_last_week, R.string.slei_two_weeks_ago)
+        weekSubButtons = weekLabels.mapIndexed { index, label ->
             TextView(ctx).apply {
                 text = getString(label)
                 textSize = 13f
                 gravity = Gravity.CENTER
+                minHeight = ctx.dp(44)
                 setPadding(ctx.dp(6), ctx.dp(8), ctx.dp(6), ctx.dp(8))
                 setOnClickListener {
                     selectedWeeksAgo = index
@@ -125,13 +169,15 @@ class SleiWeeklyReportFragment : Fragment() {
         )
 
         heat = HourHeatView(ctx)
-        heat.visibility = View.GONE
         content.addView(
             heat,
             marginParams(height = ctx.dp(210), top = ctx.dp(8)).apply {
                 leftMargin = 0; rightMargin = 0
             }
         )
+
+        heatLegend = buildHeatLegend(ctx)
+        content.addView(heatLegend, marginParams(top = ctx.dp(8)))
 
         totalText = TextView(ctx).apply {
             textSize = 16f
@@ -159,15 +205,16 @@ class SleiWeeklyReportFragment : Fragment() {
         }
         content.addView(topWordsText, marginParams(top = ctx.dp(8)))
 
-        appsText = TextView(ctx).apply {
-            textSize = 16f
-            setLineSpacing(0f, 1.4f)
+        appsContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setTextColor(ContextCompat.getColor(ctx, R.color.apple_label))
-            setPadding(ctx.dp(16), ctx.dp(16), ctx.dp(16), ctx.dp(16))
             background = rounded(ctx.resolveColor(android.R.attr.colorBackgroundFloating), ctx.dp(12).toFloat())
         }
-        content.addView(appsText, marginParams(top = ctx.dp(8)))
+        content.addView(appsContainer, marginParams(top = ctx.dp(8)))
+
+        // 快照加载前保持隐藏，避免先闪出空白内容
+        listOf(overviewCard, tabsRow, rangeText, totalText).forEach { it.visibility = View.GONE }
+        showSections(chartShown = false, heatShown = false, appsShown = false, weekShown = false)
 
         return ScrollView(ctx).apply {
             isFillViewport = true
@@ -179,12 +226,31 @@ class SleiWeeklyReportFragment : Fragment() {
         super.onViewCreated(view, savedInstanceState)
         viewLifecycleOwner.lifecycleScope.launch {
             snapshot = InputStatsManager.snapshot()
+            snapshotLoaded = true
             render()
         }
     }
 
     private fun render() {
-        if (!::chart.isInitialized) return
+        // 快照未加载前不显示任何占位数字，避免闪烁成 0。
+        if (!snapshotLoaded) return
+        collectionOffNote.visibility = vis(!InputStatsManager.isCollectionEnabled())
+        if (!hasAnyData()) {
+            emptyCard.visibility = View.VISIBLE
+            overviewCard.visibility = View.GONE
+            tabsRow.visibility = View.GONE
+            showSections(chartShown = false, heatShown = false, appsShown = false, weekShown = false)
+            rangeText.visibility = View.GONE
+            totalText.visibility = View.GONE
+            return
+        }
+        emptyCard.visibility = View.GONE
+        overviewCard.visibility = View.VISIBLE
+        tabsRow.visibility = View.VISIBLE
+        rangeText.visibility = View.VISIBLE
+        totalText.visibility = View.VISIBLE
+        styleTabs()
+        renderOverview()
         when (selectedTab) {
             Tab.Week -> renderWeek()
             Tab.Days30 -> renderDays30()
@@ -193,12 +259,99 @@ class SleiWeeklyReportFragment : Fragment() {
         }
     }
 
+    private fun hasAnyData(): Boolean =
+        snapshot.totalCharacters > 0L || snapshot.dailyCharacters.values.any { it > 0L }
+
+    private fun vis(shown: Boolean): Int = if (shown) View.VISIBLE else View.GONE
+
+    private fun showSections(chartShown: Boolean, heatShown: Boolean, appsShown: Boolean, weekShown: Boolean) {
+        chart.visibility = vis(chartShown)
+        heat.visibility = vis(heatShown)
+        heatLegend.visibility = vis(heatShown)
+        appsContainer.visibility = vis(appsShown)
+        weekSubSelector.visibility = vis(weekShown)
+        topWordsTitle.visibility = vis(weekShown)
+        topWordsText.visibility = vis(weekShown)
+    }
+
+    private fun styleTabs() {
+        val ctx = requireContext()
+        val labelColor = ContextCompat.getColor(ctx, R.color.apple_label)
+        val blue = ContextCompat.getColor(ctx, R.color.apple_blue)
+        Tab.entries.forEachIndexed { index, tab ->
+            val button = tabButtons[index]
+            val selected = tab == selectedTab
+            button.setTextColor(if (selected) Color.WHITE else labelColor)
+            button.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            button.background = if (selected) rounded(blue, ctx.dp(9).toFloat()) else null
+            button.isSelected = selected
+        }
+    }
+
+    private fun styleWeekButtons() {
+        val ctx = requireContext()
+        val labelColor = ContextCompat.getColor(ctx, R.color.apple_label)
+        val blue = ContextCompat.getColor(ctx, R.color.apple_blue)
+        weekSubButtons.forEachIndexed { index, button ->
+            val selected = index == selectedWeeksAgo
+            button.setTextColor(if (selected) Color.WHITE else labelColor)
+            button.background = if (selected) rounded(blue, ctx.dp(9).toFloat()) else null
+            button.isSelected = selected
+        }
+    }
+
+    private fun renderOverview() {
+        val daily = snapshot.dailyCharacters
+        val today = lastDays(1).first()
+        todayValue.text = numberOf(daily[today] ?: 0L)
+
+        val thisWeekDays = weekDays(0)
+        val lastWeekDays = weekDays(1)
+        val thisWeekSum = thisWeekDays.sumOf { daily[it] ?: 0L }
+        // 与上周同期比较：本周只到今天为止，避免周初与整周对比造成误导。
+        val elapsed = (thisWeekDays.indexOf(today) + 1).takeIf { it > 0 } ?: 7
+        val lastWeekSameSpan = lastWeekDays.take(elapsed).sumOf { daily[it] ?: 0L }
+        weekValue.text = numberOf(thisWeekSum)
+        weekChange.text = when {
+            lastWeekSameSpan <= 0L -> getString(R.string.slei_overview_week_none)
+            thisWeekSum == lastWeekSameSpan -> getString(R.string.slei_overview_week_flat)
+            thisWeekSum > lastWeekSameSpan -> {
+                weekChange.setTextColor(ContextCompat.getColor(requireContext(), R.color.apple_blue))
+                getString(R.string.slei_overview_week_up, percentChange(thisWeekSum, lastWeekSameSpan))
+            }
+            else -> {
+                weekChange.setTextColor(ContextCompat.getColor(requireContext(), R.color.apple_secondary_label))
+                getString(R.string.slei_overview_week_down, percentChange(thisWeekSum, lastWeekSameSpan))
+            }
+        }
+
+        val streak = consecutiveDays(daily, today)
+        streakValue.text = if (streak >= RETAINED_DAYS) {
+            getString(R.string.slei_overview_days_capped)
+        } else {
+            getString(R.string.slei_overview_days, streak)
+        }
+
+        val last30 = lastDays(30).sumOf { daily[it] ?: 0L }
+        avgValue.text = numberOf(last30 / 30L)
+    }
+
+    /** 从今天（若今天无数据则从昨天）起向前连续有字数的天数，最多统计保留的天数。 */
+    private fun consecutiveDays(daily: Map<String, Long>, today: String): Int {
+        var cursor = if ((daily[today] ?: 0L) > 0L) today else shiftDay(today, -1)
+        var count = 0
+        while (count < RETAINED_DAYS && (daily[cursor] ?: 0L) > 0L) {
+            count++
+            cursor = shiftDay(cursor, -1)
+        }
+        return count
+    }
+
+    private fun percentChange(current: Long, base: Long): Long = abs((current - base) * 100L / base)
+
     private fun renderWeek() {
-        showChart()
-        weekSubSelector.visibility = View.VISIBLE
-        topWordsTitle.visibility = View.VISIBLE
-        topWordsText.visibility = View.VISIBLE
-        appsText.visibility = View.GONE
+        showSections(chartShown = true, heatShown = false, appsShown = false, weekShown = true)
+        styleWeekButtons()
         val days = weekDays(selectedWeeksAgo)
         val values = days.map { snapshot.dailyCharacters[it] ?: 0L }
         val weekKey = days.first()
@@ -206,19 +359,18 @@ class SleiWeeklyReportFragment : Fragment() {
             .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
             .take(10)
 
-        weekSubButtons.forEachIndexed { index, button ->
-            val selected = index == selectedWeeksAgo
-            button.setTextColor(
-                if (selected) android.graphics.Color.WHITE
-                else ContextCompat.getColor(requireContext(), R.color.apple_label)
-            )
-            button.background = if (selected) {
-                rounded(ContextCompat.getColor(requireContext(), R.color.apple_blue), requireContext().dp(9).toFloat())
-            } else null
-        }
         rangeText.text = getString(R.string.slei_week_range, displayDate(days.first()), displayDate(days.last()))
-        chart.setValues(values, listOf("一", "二", "三", "四", "五", "六", "日"), showValues = true)
-        totalText.text = getString(R.string.slei_week_total, values.sum())
+        val total = values.sum()
+        val average = averageOf(values)
+        chart.setData(values, WEEKDAY_LABELS, tipTexts(days, values), showValues = true) { averageLabel(it) }
+        chart.contentDescription = getString(
+            R.string.slei_chart_desc,
+            displayDate(days.first()),
+            displayDate(days.last()),
+            total,
+            average
+        )
+        totalText.text = getString(R.string.slei_week_total, total)
         topWordsText.text = if (top.isEmpty()) {
             getString(R.string.slei_weekly_no_words)
         } else {
@@ -227,33 +379,37 @@ class SleiWeeklyReportFragment : Fragment() {
     }
 
     private fun renderDays30() {
-        showChart()
-        weekSubSelector.visibility = View.GONE
-        topWordsTitle.visibility = View.GONE
-        topWordsText.visibility = View.GONE
-        appsText.visibility = View.GONE
+        showSections(chartShown = true, heatShown = false, appsShown = false, weekShown = false)
         val days = lastDays(30)
         val values = days.map { snapshot.dailyCharacters[it] ?: 0L }
         val labels = days.mapIndexed { index, day ->
             if (index % 5 == 0) shortDate(day) else ""
         }
         rangeText.text = getString(R.string.slei_week_range, displayDate(days.first()), displayDate(days.last()))
-        chart.setValues(values, labels, showValues = false)
+        chart.setData(values, labels, tipTexts(days, values), showValues = false) { averageLabel(it) }
+        chart.contentDescription = getString(
+            R.string.slei_chart_desc,
+            displayDate(days.first()),
+            displayDate(days.last()),
+            values.sum(),
+            averageOf(values)
+        )
         totalText.text = getString(R.string.slei_stats_days30_total, values.sum())
     }
 
     private fun renderHours() {
-        chart.visibility = View.GONE
-        heat.visibility = View.VISIBLE
-        weekSubSelector.visibility = View.GONE
-        topWordsTitle.visibility = View.GONE
-        topWordsText.visibility = View.GONE
-        appsText.visibility = View.GONE
+        showSections(chartShown = false, heatShown = true, appsShown = false, weekShown = false)
         val days = lastDays(7)
         val rows = days.asReversed().map { day ->
-            // 逆序后首行是今天
+            // 逆序后首项是今天
             val label = if (day == days.last()) "今天" else day.substring(8)
-            HourHeatView.Row(label, snapshot.hourlyByDay[day].orEmpty())
+            val hours = snapshot.hourlyByDay[day].orEmpty()
+            val values = LongArray(24) { hours[it] ?: 0L }
+            val weekday = weekdayName(day)
+            val tips = List(24) { hour ->
+                getString(R.string.slei_heat_tip, weekday, hour, values[hour])
+            }
+            HourHeatView.Row(label, values, tips)
         }
         rangeText.text = getString(
             R.string.slei_week_range,
@@ -263,56 +419,298 @@ class SleiWeeklyReportFragment : Fragment() {
         heat.setRows(rows)
         val total = snapshot.hourlyByDay.filterKeys { it in days.toSet() }
             .values.sumOf { it.values.sum() }
+        heat.contentDescription = getString(R.string.slei_heat_desc, total)
         totalText.text = getString(R.string.slei_stats_hours_total, total)
     }
 
     private fun renderApps() {
-        chart.visibility = View.GONE
-        heat.visibility = View.GONE
-        appsText.visibility = View.VISIBLE
-        weekSubSelector.visibility = View.GONE
-        topWordsTitle.visibility = View.GONE
-        topWordsText.visibility = View.GONE
+        showSections(chartShown = false, heatShown = false, appsShown = true, weekShown = false)
         val window = lastDays(30).toSet()
-        val perApp = mutableMapOf<String, Long>()
+        val perApp = HashMap<String, Long>()
         snapshot.charactersByAppByDay.forEach { (day, apps) ->
             if (day in window) apps.forEach { (pkg, value) ->
                 perApp[pkg] = (perApp[pkg] ?: 0L) + value
             }
         }
         val total = perApp.values.sum()
-        val top = perApp.entries.sortedByDescending { it.value }.take(8)
-        appsText.text = if (top.isEmpty()) {
-            getString(R.string.slei_stats_apps_none)
-        } else {
-            top.joinToString("\n") { (pkg, value) ->
-                val percent = if (total > 0) value * 100 / total else 0L
-                "${numberOf(value)} 字 · $percent%    ${appLabel(pkg)}"
-            }
-        }
         rangeText.text = getString(R.string.slei_stats_apps_range)
-        totalText.text = if (total > 0) {
+        totalText.text = if (total > 0L) {
             getString(R.string.slei_stats_days30_total, total)
         } else {
             getString(R.string.slei_stats_apps_none)
         }
+
+        val ctx = requireContext()
+        appsContainer.removeAllViews()
+        if (total <= 0L) {
+            appsContainer.addView(TextView(ctx).apply {
+                text = getString(R.string.slei_stats_apps_none)
+                textSize = 16f
+                setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
+                setPadding(ctx.dp(16), ctx.dp(14), ctx.dp(16), ctx.dp(14))
+            })
+            return
+        }
+
+        val ranked = perApp.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key }
+        )
+        val top = ranked.take(APP_ROW_LIMIT)
+        val others = ranked.drop(APP_ROW_LIMIT).sumOf { it.value }
+        val token = ++appsRenderToken
+        viewLifecycleOwner.lifecycleScope.launch {
+            val infos = loadAppInfos(top.map { it.key })
+            if (token != appsRenderToken || selectedTab != Tab.Apps) return@launch
+            buildAppRows(top, others, total, infos)
+        }
     }
 
-    /** 显示柱状图视图（应用页里隐藏，供其他标签切换复位）。 */
-    private fun showChart() {
-        chart.visibility = View.VISIBLE
-        heat.visibility = View.GONE
+    /** 在后台线程读取应用名称与图标，结果写入缓存；返回值仅在主线程使用。 */
+    private suspend fun loadAppInfos(packages: List<String>): Map<String, AppInfo> {
+        val missing = packages.filterNot { appCache.containsKey(it) }
+        if (missing.isEmpty()) return appCache
+        val pm = requireContext().packageManager
+        val loaded = withContext(Dispatchers.IO) {
+            missing.associateWith { pkg ->
+                val label = runCatching { pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString() }
+                    .getOrDefault(pkg)
+                val icon = runCatching { pm.getApplicationIcon(pkg) }.getOrNull()
+                AppInfo(label, icon)
+            }
+        }
+        appCache.putAll(loaded)
+        return appCache
     }
 
-    private fun appLabel(pkg: String): String {
-        appLabels[pkg]?.let { return it }
-        val label = runCatching {
-            requireContext().packageManager.getApplicationInfo(pkg, 0)
-                .loadLabel(requireContext().packageManager).toString()
-        }.getOrDefault(pkg)
-        appLabels[pkg] = label
-        return label
+    private fun buildAppRows(
+        top: List<Map.Entry<String, Long>>,
+        others: Long,
+        total: Long,
+        infos: Map<String, AppInfo>
+    ) {
+        val ctx = context ?: return
+        appsContainer.removeAllViews()
+        val maxValue = top.firstOrNull()?.value ?: 0L
+        top.forEachIndexed { index, entry ->
+            val info = infos[entry.key]
+            val label = info?.label ?: entry.key
+            val icon = info?.icon ?: fallbackIcon(ctx)
+            if (index > 0) appsContainer.addView(divider(ctx))
+            appsContainer.addView(appRow(ctx, label, icon, entry.value, maxValue, total))
+        }
+        if (others > 0L) {
+            if (top.isNotEmpty()) appsContainer.addView(divider(ctx))
+            val placeholder = rounded(ContextCompat.getColor(ctx, R.color.apple_separator), ctx.dp(6).toFloat())
+            appsContainer.addView(
+                appRow(ctx, getString(R.string.slei_apps_other), placeholder, others, maxValue, total)
+            )
+        }
     }
+
+    private fun appRow(ctx: Context, label: String, icon: Drawable, value: Long, maxValue: Long, total: Long): LinearLayout {
+        val percent = if (total > 0L) value * 100L / total else 0L
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ctx.dp(16), ctx.dp(10), ctx.dp(16), ctx.dp(10))
+            contentDescription = getString(R.string.slei_app_row_desc, label, value, percent)
+            addView(
+                ImageView(ctx).apply {
+                    setImageDrawable(icon)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                LinearLayout.LayoutParams(ctx.dp(28), ctx.dp(28))
+            )
+            val column = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(
+                    TextView(ctx).apply {
+                        text = label
+                        textSize = 15f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(ContextCompat.getColor(ctx, R.color.apple_label))
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                )
+                addView(
+                    barTrack(ctx, value, maxValue),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(8)).apply {
+                        topMargin = ctx.dp(6)
+                    }
+                )
+            }
+            addView(
+                column,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = ctx.dp(12)
+                    marginEnd = ctx.dp(12)
+                }
+            )
+            addView(
+                TextView(ctx).apply {
+                    text = getString(R.string.slei_app_value, value, percent)
+                    textSize = 13f
+                    gravity = Gravity.END
+                    setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
+    }
+
+    /** 比例条：左侧为本行字数，右侧为与最大值的差；两段按权重分配，宽度与字数成正比（相对榜首）。 */
+    private fun barTrack(ctx: Context, value: Long, maxValue: Long): LinearLayout {
+        val track = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = rounded(ContextCompat.getColor(ctx, R.color.apple_separator), ctx.dp(4).toFloat())
+        }
+        track.addView(
+            View(ctx).apply {
+                background = rounded(ContextCompat.getColor(ctx, R.color.apple_blue), ctx.dp(4).toFloat())
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, value.coerceAtLeast(0L).toFloat())
+        )
+        track.addView(
+            View(ctx),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, (maxValue - value).coerceAtLeast(0L).toFloat())
+        )
+        return track
+    }
+
+    private fun divider(ctx: Context): View = View(ctx).apply {
+        setBackgroundColor(ContextCompat.getColor(ctx, R.color.apple_separator))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
+            marginStart = ctx.dp(56)
+        }
+    }
+
+    private fun fallbackIcon(ctx: Context): Drawable =
+        ContextCompat.getDrawable(ctx, android.R.drawable.sym_def_app_icon)
+            ?: rounded(ContextCompat.getColor(ctx, R.color.apple_separator), ctx.dp(6).toFloat())
+
+    private fun buildOverviewCard(ctx: Context): LinearLayout {
+        todayValue = metricValue(ctx)
+        weekValue = metricValue(ctx)
+        weekChange = TextView(ctx).apply {
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
+        }
+        streakValue = metricValue(ctx)
+        avgValue = metricValue(ctx)
+        val firstRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(metricCell(ctx, R.string.slei_overview_today, todayValue, null), cellParams(ctx))
+            addView(metricCell(ctx, R.string.slei_overview_week, weekValue, weekChange), cellParams(ctx))
+        }
+        val secondRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(metricCell(ctx, R.string.slei_overview_streak, streakValue, null), cellParams(ctx))
+            addView(metricCell(ctx, R.string.slei_overview_avg30, avgValue, null), cellParams(ctx))
+        }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ctx.dp(16), ctx.dp(14), ctx.dp(16), ctx.dp(14))
+            background = rounded(ctx.resolveColor(android.R.attr.colorBackgroundFloating), ctx.dp(12).toFloat())
+            addView(firstRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(
+                secondRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = ctx.dp(14)
+                }
+            )
+        }
+    }
+
+    private fun metricValue(ctx: Context): TextView = TextView(ctx).apply {
+        textSize = 22f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(ContextCompat.getColor(ctx, R.color.apple_label))
+    }
+
+    private fun metricCell(ctx: Context, labelRes: Int, value: TextView, extra: TextView?): LinearLayout =
+        LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(ctx).apply {
+                text = getString(labelRes)
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
+            })
+            addView(value, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ctx.dp(2)
+            })
+            if (extra != null) {
+                addView(extra, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = ctx.dp(2)
+                })
+            }
+        }
+
+    private fun cellParams(ctx: Context) =
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = ctx.dp(8)
+        }
+
+    private fun buildEmptyCard(ctx: Context): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(ctx.dp(24), ctx.dp(28), ctx.dp(24), ctx.dp(28))
+        background = rounded(ctx.resolveColor(android.R.attr.colorBackgroundFloating), ctx.dp(12).toFloat())
+        addView(TextView(ctx).apply {
+            text = getString(R.string.slei_report_empty_title)
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER_HORIZONTAL
+            setTextColor(ContextCompat.getColor(ctx, R.color.apple_label))
+        })
+        addView(TextView(ctx).apply {
+            text = getString(R.string.slei_report_empty_hint)
+            textSize = 15f
+            gravity = Gravity.CENTER_HORIZONTAL
+            setLineSpacing(0f, 1.3f)
+            setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = ctx.dp(8)
+        })
+    }
+
+    private fun buildHeatLegend(ctx: Context): LinearLayout {
+        val base = ContextCompat.getColor(ctx, R.color.apple_blue)
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            addView(legendText(ctx, R.string.slei_heat_legend_less), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            listOf(0.1f, 0.3f, 0.5f, 0.75f, 1f).forEach { ratio ->
+                addView(
+                    View(ctx).apply {
+                        background = rounded(
+                            ColorUtils.setAlphaComponent(base, heatAlpha(ratio)),
+                            ctx.dp(3).toFloat()
+                        )
+                    },
+                    LinearLayout.LayoutParams(ctx.dp(14), ctx.dp(14)).apply { marginStart = ctx.dp(4) }
+                )
+            }
+            addView(legendText(ctx, R.string.slei_heat_legend_more), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = ctx.dp(4)
+            })
+        }
+    }
+
+    private fun legendText(ctx: Context, labelRes: Int): TextView = TextView(ctx).apply {
+        text = getString(labelRes)
+        textSize = 11f
+        setTextColor(ContextCompat.getColor(ctx, R.color.apple_secondary_label))
+    }
+
+    private fun tipTexts(days: List<String>, values: List<Long>): List<String> =
+        days.mapIndexed { index, day ->
+            getString(R.string.slei_chart_tip, displayDate(day), weekdayName(day), values[index])
+        }
+
+    private fun averageOf(values: List<Long>): Long = if (values.isEmpty()) 0L else values.sum() / values.size
+
+    private fun averageLabel(value: Long): String = getString(R.string.slei_chart_average, value)
 
     private fun numberOf(value: Long): String = String.format(Locale.getDefault(), "%,d", value)
 
@@ -337,6 +735,16 @@ class SleiWeeklyReportFragment : Fragment() {
         }
     }
 
+    private fun shiftDay(key: String, delta: Int): String {
+        val parser = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+        val date = runCatching { parser.parse(key) }.getOrNull() ?: return key
+        val calendar = Calendar.getInstance().apply {
+            time = date
+            add(Calendar.DAY_OF_YEAR, delta)
+        }
+        return parser.format(calendar.time)
+    }
+
     private fun displayDate(value: String): String = runCatching {
         val parser = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
         SimpleDateFormat("MM月dd日", Locale.SIMPLIFIED_CHINESE).format(parser.parse(value)!!)
@@ -346,6 +754,11 @@ class SleiWeeklyReportFragment : Fragment() {
         val parser = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
         SimpleDateFormat("M/d", Locale.SIMPLIFIED_CHINESE).format(parser.parse(value)!!)
     }.getOrDefault(value)
+
+    private fun weekdayName(value: String): String = runCatching {
+        val parser = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+        SimpleDateFormat("EEE", Locale.SIMPLIFIED_CHINESE).format(parser.parse(value)!!)
+    }.getOrDefault("")
 
     private fun marginParams(
         width: Int = ViewGroup.LayoutParams.MATCH_PARENT,
@@ -357,183 +770,11 @@ class SleiWeeklyReportFragment : Fragment() {
         cornerRadius = radius
         setColor(color)
     }
-}
 
-/**
- * 通用柱状图：7 天/30 天共用，条数与标签由调用方决定，密集时提供隐藏条顶数值的选项。
- */
-private class BarChartView(context: Context) : View(context) {
-    private var values: List<Long> = List(7) { 0L }
-    private var labels: List<String> = listOf("一", "二", "三", "四", "五", "六", "日")
-    private var showValues = true
-    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.apple_blue)
+    private companion object {
+        val WEEKDAY_LABELS = listOf("一", "二", "三", "四", "五", "六", "日")
+        // 与 InputStatsManager 保留的日粒度天数一致（35 天）；达到上限时显示 “30+ 天”。
+        const val RETAINED_DAYS = 35
+        const val APP_ROW_LIMIT = 8
     }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.apple_label)
-        textAlign = Paint.Align.CENTER
-        textSize = context.sp(12f)
-    }
-    private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.apple_label)
-        textAlign = Paint.Align.CENTER
-        textSize = context.sp(10f)
-    }
-    private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.apple_separator)
-        strokeWidth = context.dp(1).toFloat()
-    }
-
-    init {
-        background = GradientDrawable().apply {
-            cornerRadius = context.dp(12).toFloat()
-            setColor(context.resolveColor(android.R.attr.colorBackgroundFloating))
-        }
-        setPadding(context.dp(8), context.dp(14), context.dp(8), context.dp(12))
-    }
-
-    fun setValues(newValues: List<Long>, newLabels: List<String>, showValues: Boolean) {
-        values = newValues.ifEmpty { List(1) { 0L } }
-        labels = newLabels.take(values.size)
-        if (labels.size < values.size) labels = labels + List(values.size - labels.size) { "" }
-        this.showValues = showValues
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val count = values.size
-        val left = paddingLeft.toFloat()
-        val right = width - paddingRight.toFloat()
-        val top = paddingTop + context.dp(16f)
-        val baseline = height - paddingBottom - context.dp(24f)
-        val chartHeight = max(1f, baseline - top)
-        val slot = (right - left) / count.toFloat()
-        val barWidth = (slot * 0.6f).coerceAtMost(context.dp(22f))
-        val maximum = values.maxOrNull()?.coerceAtLeast(1L) ?: 1L
-
-        canvas.drawLine(left, baseline, right, baseline, axisPaint)
-        values.forEachIndexed { index, value ->
-            val center = left + slot * (index + 0.5f)
-            val heightRatio = value.toFloat() / maximum.toFloat()
-            val barTop = baseline - chartHeight * heightRatio
-            canvas.drawRoundRect(
-                center - barWidth / 2f,
-                barTop,
-                center + barWidth / 2f,
-                baseline,
-                context.dp(4f),
-                context.dp(4f),
-                barPaint
-            )
-            if (showValues) {
-                canvas.drawText(value.toString(), center, max(top - context.dp(3f), barTop - context.dp(5f)), valuePaint)
-            }
-            labels.getOrNull(index)?.takeIf { it.isNotEmpty() }?.let { label ->
-                canvas.drawText(label, center, baseline + context.dp(16f), labelPaint)
-            }
-        }
-    }
-}
-
-/**
- * 近 7 天 × 24 小时的输入热力网格，最上行为今天。
- */
-private class HourHeatView(context: Context) : View(context) {
-    data class Row(val label: String, val values: Map<Int, Long>)
-
-    private var rows: List<Row> = emptyList()
-    private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.apple_secondary_label)
-        textAlign = Paint.Align.CENTER
-        textSize = context.sp(10f)
-    }
-    private val hourPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.apple_secondary_label)
-        textAlign = Paint.Align.CENTER
-        textSize = context.sp(10f)
-    }
-    private val baseColor = ContextCompat.getColor(context, R.color.apple_blue)
-    private val emptyColor = ContextCompat.getColor(context, R.color.apple_separator)
-
-    init {
-        background = GradientDrawable().apply {
-            cornerRadius = context.dp(12).toFloat()
-            setColor(context.resolveColor(android.R.attr.colorBackgroundFloating))
-        }
-        setPadding(context.dp(10), context.dp(14), context.dp(10), context.dp(12))
-    }
-
-    fun setRows(newRows: List<Row>) {
-        rows = newRows
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (rows.isEmpty()) return
-        val left = paddingLeft.toFloat()
-        val right = width - paddingRight.toFloat()
-        val top = paddingTop.toFloat()
-        val bottom = height - paddingBottom - context.dp(14f)
-        val gutterWidth = context.dp(22f)
-        val gridLeft = left + gutterWidth
-        val cellSize = (right - gridLeft) / 24f
-        val rowHeight = minOf(cellSize, (bottom - top) / rows.size)
-        val maximum = rows.maxOfOrNull { row -> row.values.values.maxOrNull() ?: 0L }?.coerceAtLeast(1L) ?: 1L
-
-        rows.forEachIndexed { rowIndex, row ->
-            val rowTop = bottom - rowHeight * (rowIndex + 1)
-            canvas.drawText(
-                row.label,
-                left + gutterWidth / 2f,
-                rowTop + rowHeight / 2f - (gutterPaint.ascent() + gutterPaint.descent()) / 2f,
-                gutterPaint
-            )
-            for (hour in 0 until 24) {
-                val value = row.values[hour] ?: 0L
-                val cellLeft = gridLeft + cellSize * hour
-                cellPaint.color = baseColor
-                cellPaint.alpha = when {
-                    value <= 0L -> {
-                        cellPaint.color = emptyColor
-                        60 // 空格子不喧宾夺主
-                    }
-                    else -> (18 + 237 * (value.toFloat() / maximum)).toInt().coerceIn(24, 255)
-                }
-                val inset = context.dp(1f)
-                canvas.drawRoundRect(
-                    cellLeft + inset,
-                    rowTop + inset * 2,
-                    cellLeft + cellSize - inset,
-                    rowTop + rowHeight - inset * 2,
-                    context.dp(2.5f),
-                    context.dp(2.5f),
-                    cellPaint
-                )
-            }
-        }
-        listOf(0, 6, 12, 18).forEach { hour ->
-            canvas.drawText(
-                hour.toString(),
-                gridLeft + cellSize * hour + cellSize / 2f,
-                bottom + context.dp(11f),
-                hourPaint
-            )
-        }
-    }
-}
-
-private fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-private fun Context.dp(value: Float): Float = value * resources.displayMetrics.density
-private fun Context.sp(value: Float): Float = TypedValue.applyDimension(
-    TypedValue.COMPLEX_UNIT_SP,
-    value,
-    resources.displayMetrics
-)
-private fun Context.resolveColor(attribute: Int): Int {
-    val typed = TypedValue()
-    theme.resolveAttribute(attribute, typed, true)
-    return typed.data
 }
