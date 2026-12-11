@@ -1,3 +1,13 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
 plugins {
     id("org.fcitx.fcitx5.android.app-convention")
     id("org.fcitx.fcitx5.android.native-app-convention")
@@ -25,17 +35,31 @@ val imeSettingsActivity = "$packageBase.ui.main.MainActivity"
 val includeMainlineFlavor =
     providers.gradleProperty("includeMainlineFlavor").map(String::toBoolean).orElse(false)
 
-// Optional personal data is generated into build/, never the tracked asset tree.
-val personalMisreadingAssets = layout.buildDirectory.dir("generated/personalMisreadingAssets")
-val preparePersonalMisreadingAssets = tasks.register<Sync>("preparePersonalMisreadingAssets") {
-    from(rootProject.file("local-data/slei_misreading_extra.txt")) {
-        into("slei")
+abstract class PreparePersonalMisreadingAssets : DefaultTask() {
+    @get:InputFiles
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val inputFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copyOptionalAsset() {
+        val outputDirectory = outputDir.get().asFile
+        outputDirectory.deleteRecursively()
+        outputDirectory.mkdirs()
+
+        val sourceFile = inputFiles.files.singleOrNull()?.takeIf { it.isFile } ?: return
+        val destination = outputDirectory.resolve("slei/slei_misreading_extra.txt")
+        destination.parentFile.mkdirs()
+        sourceFile.copyTo(destination, overwrite = true)
     }
-    into(personalMisreadingAssets)
 }
-tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(preparePersonalMisreadingAssets)
-}
+
+// Resolve the optional root-project input during configuration, then expose it as a task input.
+val personalMisreadingSource =
+    rootProject.layout.projectDirectory.file("local-data/slei_misreading_extra.txt")
 
 android {
     lint {
@@ -44,7 +68,6 @@ android {
         // translations inherited from the multilingual upstream project.
         disable += "MissingTranslation"
     }
-    sourceSets.getByName("main").assets.srcDir(personalMisreadingAssets)
     namespace = packageBase
 
     defaultConfig {
@@ -182,6 +205,19 @@ androidComponents {
         variantBuilder.enable = includeMainlineFlavor.get()
     }
     onVariants { variant ->
+        val generatedAssetsDirectory =
+            layout.buildDirectory.dir("generated/personalMisreadingAssets/${variant.name}")
+        val personalMisreadingAssets = tasks.register<PreparePersonalMisreadingAssets>(
+            "prepare${variant.name.capitalized()}PersonalMisreadingAssets"
+        ) {
+            inputFiles.from(personalMisreadingSource)
+            outputDir.set(generatedAssetsDirectory)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            personalMisreadingAssets,
+            PreparePersonalMisreadingAssets::outputDir
+        )
+
         when (variant.flavorName) {
             flavorMainline -> {
                 val mainlineAppName = if (variant.buildType == "debug") {
