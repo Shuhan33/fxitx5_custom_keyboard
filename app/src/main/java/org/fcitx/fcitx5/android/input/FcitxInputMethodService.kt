@@ -59,7 +59,9 @@ import fcitx5.slei.performance.SleiPerformanceMetrics
 import fcitx5.slei.privacy.DeviceLockGate
 import fcitx5.slei.stats.InputStatsManager
 import fcitx5.slei.stats.StatsPhrasePolicy
+import fcitx5.slei.suggestions.EmailSuggestion
 import fcitx5.slei.suggestions.EmailSuggestionManager
+import fcitx5.slei.suggestions.EmailSuggestionRules
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -134,6 +136,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var appliedCandidatePagingMode: Int? = null
     private var candidatePagingModeJob: Job? = null
     private var emailSuggestionActive = false
+    private var emailLocalPartSuggestionActive = false
     private var emailFinishLearningDone = false
 
     /**
@@ -918,6 +921,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 countOnly = isStructuredInputField()
             )
         }
+        val hadChineseComposition = isChineseInputMethodActive() && composing.isNotEmpty()
         // when composing text equals commit content, finish composing text as-is
         if (composing.isNotEmpty() && composingText.toString() == text) {
             val c = if (cursor == -1) text.length else cursor
@@ -930,7 +934,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
                 ic.finishComposingText()
             }
-            refreshEmailSuggestionsAfterCommit(text)
+            refreshEmailSuggestionsAfterCommit(text, hadChineseComposition)
             return
         }
         // committed text should replace composing (if any), replace selected range (if any),
@@ -948,7 +952,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 setSelection(target, target)
             }
         }
-        refreshEmailSuggestionsAfterCommit(text)
+        refreshEmailSuggestionsAfterCommit(text, hadChineseComposition)
     }
 
     /** Structured fields (numbers, phone, email, URL, date, time) are counted but never phrase-ranked. */
@@ -961,30 +965,118 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         time = capabilityFlags.has(CapabilityFlag.Time),
     )
 
+    private fun isChineseInputMethodActive(): Boolean =
+        TextKeyboard.ime?.languageCode.orEmpty().lowercase().startsWith("zh")
+
+    private fun isEmailSuggestionField(): Boolean {
+        val inputType = currentInputEditorInfo?.inputType ?: 0
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        return capabilityFlags.has(CapabilityFlag.Email) ||
+            variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+    }
+
+    private fun isSensitiveInputField(): Boolean =
+        capabilityFlags.has(CapabilityFlag.Password) ||
+            capabilityFlags.has(CapabilityFlag.Sensitive)
+
     /**
-     * Email suggestions only need a re-query when the commit can change them: an '@' or '.' was
-     * committed, or an address is already in progress. Other commits skip the
-     * getTextBeforeCursor IPC on the main thread.
+     * Period taps in Chinese mode stay ASCII in structured URL/email fields and while the
+     * committed text before the cursor is an unambiguous ASCII address/URL-like token.
      */
-    private fun refreshEmailSuggestionsAfterCommit(text: String) {
-        if (emailSuggestionActive || '@' in text || '.' in text) {
+    fun shouldCommitAsciiPeriodForCurrentContext(): Boolean {
+        if (capabilityFlags.has(CapabilityFlag.Email) || capabilityFlags.has(CapabilityFlag.Url)) {
+            return true
+        }
+        val chineseCompositionActive = isChineseInputMethodActive() && composing.isNotEmpty()
+        if (chineseCompositionActive) return false
+        val ic = currentInputConnection ?: return false
+        val beforeCursor = runCatching {
+            ic.getTextBeforeCursor(320, 0)?.toString().orEmpty()
+        }.getOrDefault("")
+        val committed = committedEmailText(beforeCursor)
+        return EmailSuggestionRules.shouldUseAsciiPeriod(
+            emailOrUrlField = false,
+            textBeforeCursor = committed,
+            activeChineseComposition = false,
+        )
+    }
+
+    /**
+     * Avoid editor IPC for ordinary English keystrokes until a learned-address token is plausible.
+     * Domain-prefix refreshes retain their existing '@' and active-prefix behavior.
+     */
+    private fun refreshEmailSuggestionsAfterCommit(text: String, activeChineseComposition: Boolean) {
+        val chineseIme = isChineseInputMethodActive()
+        val emailField = isEmailSuggestionField()
+        val localPartAllowed =
+            EmailSuggestionRules.canOfferLearnedAddresses(chineseIme, emailField, activeChineseComposition)
+
+        if (DeviceLockGate.locked || isSensitiveInputField()) {
+            emailSuggestionActive = false
+            emailLocalPartSuggestionActive = false
+            inputView?.showEmailSuggestions(emptyList())
+            return
+        }
+
+        val domainPrefixMayHaveChanged =
+            emailSuggestionActive || '@' in text || '.' in text
+        if (!localPartAllowed) {
+            if (domainPrefixMayHaveChanged) {
+                // Keep the existing @/domain path while suppressing local-part completion in Pinyin.
+                refreshEmailSuggestions(force = true)
+            } else if (emailLocalPartSuggestionActive) {
+                emailLocalPartSuggestionActive = false
+                inputView?.showEmailSuggestions(emptyList())
+            }
+            return
+        }
+
+        val hasLocalPartCharacters = EmailSuggestionRules.localPartTokenBeforeCursor(text) != null
+        val localPrefixCouldMatch =
+            hasLocalPartCharacters && EmailSuggestionManager.hasLearnedAddresses(this)
+        if (
+            domainPrefixMayHaveChanged ||
+            emailLocalPartSuggestionActive ||
+            localPrefixCouldMatch
+        ) {
             refreshEmailSuggestions(force = true)
         }
     }
 
     fun refreshEmailSuggestions(composingSuffix: String = "", force: Boolean = false) {
-        if (!force && !emailSuggestionActive && '@' !in composingSuffix) return
-        val ic: InputConnection = currentInputConnection ?: return
-        if (
-            DeviceLockGate.locked ||
-            capabilityFlags.has(CapabilityFlag.Password) ||
-            capabilityFlags.has(CapabilityFlag.Sensitive)
-        ) {
-            // Locked for privacy: no learning, no suggestions, no reading of the editor text.
+        val chineseIme = isChineseInputMethodActive()
+        val emailField = isEmailSuggestionField()
+        val activeChineseComposition =
+            chineseIme && (composing.isNotEmpty() || composingSuffix.isNotEmpty())
+        val localPartAllowed =
+            EmailSuggestionRules.canOfferLearnedAddresses(chineseIme, emailField, activeChineseComposition)
+
+        if (DeviceLockGate.locked || isSensitiveInputField()) {
             emailSuggestionActive = false
+            emailLocalPartSuggestionActive = false
             inputView?.showEmailSuggestions(emptyList())
             return
         }
+
+        if (!force && !emailSuggestionActive && '@' !in composingSuffix) {
+            if (!localPartAllowed) {
+                emailLocalPartSuggestionActive = false
+                inputView?.showEmailSuggestions(emptyList())
+                return
+            }
+            val composingToken = EmailSuggestionRules.localPartTokenBeforeCursor(composingSuffix)
+            val minimum = if (emailField) 1 else 3
+            if (
+                composingToken == null ||
+                composingToken.length < minimum ||
+                !EmailSuggestionManager.hasLearnedAddresses(this)
+            ) {
+                return
+            }
+        }
+
+        val ic: InputConnection = currentInputConnection ?: return
         val beforeCursor = runCatching { ic.getTextBeforeCursor(320, 0)?.toString().orEmpty() }
             .getOrDefault("")
         val committedBeforeCursor = committedEmailText(beforeCursor, composingSuffix)
@@ -1000,9 +1092,75 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             this,
             suggestionText,
             committedBeforeCursor,
+            minimumLocalPartLength = if (emailField) 1 else 3,
+            allowLocalPartSuggestions = localPartAllowed,
         )
         emailSuggestionActive = EmailSuggestionManager.hasActivePrefix(suggestionText)
+        emailLocalPartSuggestionActive = suggestions.any { it.replaceLength > 0 }
         inputView?.post { inputView?.showEmailSuggestions(suggestions) }
+    }
+
+    /**
+     * Replace the typed local-part token with the selected full learned address. Revalidate at
+     * click time so an old candidate cannot delete newer editor text.
+     */
+    fun commitEmailSuggestion(suggestion: EmailSuggestion) {
+        if (DeviceLockGate.locked || isSensitiveInputField()) return
+        if (suggestion.replaceLength <= 0) {
+            commitText(suggestion.commitSuffix)
+            return
+        }
+        val chineseIme = isChineseInputMethodActive()
+        val localPartAllowed = EmailSuggestionRules.canOfferLearnedAddresses(
+            chineseInputMethod = chineseIme,
+            emailField = isEmailSuggestionField(),
+            activeChineseComposition = chineseIme && composing.isNotEmpty(),
+        )
+        if (!localPartAllowed) return
+        val ic = currentInputConnection ?: return
+        if (!selection.latest.isEmpty()) return
+
+        fun currentToken(): String? {
+            val before = runCatching { ic.getTextBeforeCursor(320, 0)?.toString().orEmpty() }
+                .getOrNull() ?: return null
+            val composingSuffix = composingText.toString()
+            val fullBefore = if (composingSuffix.isNotEmpty() && !before.endsWith(composingSuffix)) {
+                before + composingSuffix
+            } else {
+                before
+            }
+            return EmailSuggestionRules.localPartTokenBeforeCursor(fullBefore)
+        }
+
+        val tokenAtClick = currentToken() ?: return
+        if (
+            tokenAtClick.length != suggestion.replaceLength ||
+            !suggestion.label.substringBefore('@').startsWith(tokenAtClick, ignoreCase = true)
+        ) return
+
+        finishComposing()
+        postFcitxJob {
+            reset()
+            lifecycleScope.launch {
+                if (currentInputConnection !== ic || DeviceLockGate.locked || isSensitiveInputField()) return@launch
+                if (!selection.latest.isEmpty()) return@launch
+                val token = currentToken() ?: return@launch
+                if (
+                    token.length != suggestion.replaceLength ||
+                    !suggestion.label.substringBefore('@').startsWith(token, ignoreCase = true)
+                ) return@launch
+                val count = token.length // local-part token is ASCII, so chars equal code points.
+                selection.predictOffset(-count)
+                ic.withBatchEdit {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        ic.deleteSurroundingTextInCodePoints(count, 0)
+                    } else {
+                        ic.deleteSurroundingText(count, 0)
+                    }
+                    commitText(suggestion.label)
+                }
+            }
+        }
     }
 
     /** Remove the inline composing portion from the editor text before it can be learned. */
@@ -1760,6 +1918,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             selection.resetTo(attribute.initialSelStart, attribute.initialSelEnd)
             resetComposingState()
             emailSuggestionActive = false
+            emailLocalPartSuggestionActive = false
             emailFinishLearningDone = false
             val flags = CapabilityFlags.fromEditorInfo(attribute)
             capabilityFlags = flags

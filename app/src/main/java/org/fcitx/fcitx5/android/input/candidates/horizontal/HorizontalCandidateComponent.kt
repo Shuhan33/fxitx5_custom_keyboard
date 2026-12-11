@@ -73,7 +73,7 @@ class HorizontalCandidateComponent :
     private var pendingLegacyCandidateUpdate: Runnable? = null
     private var prefetchInFlight = false
     private var prefetchExhaustedForSnapshot = false
-    private var localSuggestionSuffixes: List<String>? = null
+    private var localEmailSuggestions: List<EmailSuggestion>? = null
 
     /**
      * Selection handler for candidates supplied by a Kotlin-side composer (e.g. the Japanese
@@ -85,7 +85,7 @@ class HorizontalCandidateComponent :
         // A new editor must never inherit candidates or local suggestions from the previous one.
         pendingLegacyCandidateUpdate?.let(view::removeCallbacks)
         pendingLegacyCandidateUpdate = null
-        localSuggestionSuffixes = null
+        localEmailSuggestions = null
         localCandidateSelect = null
         pagedCandidateFlowActive = false
         lastPagedEventUptimeMs = 0L
@@ -150,7 +150,7 @@ class HorizontalCandidateComponent :
     }
 
     private fun prefetchMoreCandidates(current: Array<CandidateWord>, total: Int) {
-        if (localSuggestionSuffixes != null || localCandidateSelect != null) return
+        if (localEmailSuggestions != null || localCandidateSelect != null) return
         // PagedCandidateEvent indices are relative to the current engine page.
         // Replacing a short later page with global candidates 0..9 makes the
         // displayed word differ from the word selected by the same index.
@@ -189,8 +189,8 @@ class HorizontalCandidateComponent :
                         if (currentPosition >= 0) select(currentPosition)
                         return@setOnClickListener
                     }
-                    localSuggestionSuffixes?.getOrNull(currentPosition)?.let { suffix ->
-                        inputView.service.commitText(suffix)
+                    localEmailSuggestions?.getOrNull(currentPosition)?.let { suggestion ->
+                        inputView.service.commitEmailSuggestion(suggestion)
                         dismissLocalSuggestions()
                         return@setOnClickListener
                     }
@@ -202,7 +202,7 @@ class HorizontalCandidateComponent :
                     fcitx.launchOnReady { it.select(idx) }
                 }
                 holder.itemView.setOnLongClickListener {
-                    if (localSuggestionSuffixes != null || localCandidateSelect != null) {
+                    if (localEmailSuggestions != null || localCandidateSelect != null) {
                         return@setOnLongClickListener false
                     }
                     inputView.showCandidateActionMenu(holder.idx, holder.candidate.text, holder.ui.root)
@@ -276,7 +276,7 @@ class HorizontalCandidateComponent :
     }
 
     override fun onCandidateUpdate(data: FcitxEvent.CandidateListEvent.Data) {
-        localSuggestionSuffixes = null
+        localEmailSuggestions = null
         localCandidateSelect = null
         if (pagedCandidateFlowActive && data.total == -1) {
             val now = SystemClock.uptimeMillis()
@@ -306,7 +306,7 @@ class HorizontalCandidateComponent :
     }
 
     override fun onPagedCandidateUpdate(data: PagedCandidateEvent.Data) {
-        localSuggestionSuffixes = null
+        localEmailSuggestions = null
         localCandidateSelect = null
         pagedCandidateFlowActive = true
         lastPagedEventUptimeMs = SystemClock.uptimeMillis()
@@ -392,7 +392,7 @@ class HorizontalCandidateComponent :
             }
             refreshExpanded()
         }
-        if (localSuggestionSuffixes == null && localCandidateSelect == null) {
+        if (localEmailSuggestions == null && localCandidateSelect == null) {
             prefetchMoreCandidates(candidates, total)
         }
         // not sure why empty candidates won't trigger layout completion
@@ -424,25 +424,25 @@ class HorizontalCandidateComponent :
             dismissLocalSuggestions()
             return
         }
-        localSuggestionSuffixes = suggestions.map { it.commitSuffix }
+        localEmailSuggestions = suggestions
         val words = suggestions.map { CandidateWord("", it.label, "", false) }.toTypedArray()
         updateCandidates(words, words.size, -1)
         bar.onCandidateUpdate(FcitxEvent.CandidateListEvent.Data(words.size, words))
     }
 
     fun dismissLocalSuggestions(): Boolean {
-        if (localSuggestionSuffixes == null) return false
-        localSuggestionSuffixes = null
+        if (localEmailSuggestions == null) return false
+        localEmailSuggestions = null
         updateCandidates(emptyArray(), 0, -1)
         bar.onCandidateUpdate(FcitxEvent.CandidateListEvent.Data(0, emptyArray()))
         return true
     }
 
-    fun hasLocalSuggestions(): Boolean = localSuggestionSuffixes != null
+    fun hasLocalSuggestions(): Boolean = localEmailSuggestions != null
 
     /** Show candidates produced by a Kotlin-side composer; [onSelect] receives the index. */
     fun showLocalCandidates(texts: List<String>, onSelect: (Int) -> Unit) {
-        localSuggestionSuffixes = null
+        localEmailSuggestions = null
         if (texts.isEmpty()) {
             clearLocalCandidates()
             return
@@ -458,9 +458,9 @@ class HorizontalCandidateComponent :
      * takes over, so stale fcitx predictions are not left on screen.
      */
     fun clearLocalCandidates() {
-        val hadLocal = localCandidateSelect != null || localSuggestionSuffixes != null
+        val hadLocal = localCandidateSelect != null || localEmailSuggestions != null
         localCandidateSelect = null
-        localSuggestionSuffixes = null
+        localEmailSuggestions = null
         if (!hadLocal && adapter.itemCount == 0) return
         updateCandidates(emptyArray(), 0, -1)
         bar.onCandidateUpdate(FcitxEvent.CandidateListEvent.Data(0, emptyArray()))

@@ -1194,6 +1194,19 @@ class TextKeyboard(
     }
 
     override fun onAction(action: KeyAction, source: KeyActionListener.Source) {
+        if (
+            source == KeyActionListener.Source.Keyboard &&
+            action is KeyAction.FcitxKeyAction &&
+            !action.up &&
+            action.act == "." &&
+            isChineseInputMethod() &&
+            getService()?.shouldCommitAsciiPeriodForCurrentContext() == true
+        ) {
+            // Preserve normal Chinese punctuation outside address/URL contexts. The visible
+            // Chinese key label remains "。"; only this context-sensitive tap commits ASCII.
+            super.onAction(KeyAction.DirectCommitAction("."), source)
+            return
+        }
         var transformed = action
         when (action) {
             is KeyAction.FcitxKeyAction -> when (source) {

@@ -9,7 +9,12 @@ import android.content.SharedPreferences
 import androidx.preference.PreferenceManager
 import org.fcitx.fcitx5.android.utils.isUserLocked
 
-data class EmailSuggestion(val label: String, val commitSuffix: String)
+data class EmailSuggestion(
+    val label: String,
+    val commitSuffix: String,
+    /** Number of ASCII characters before the cursor to replace when a full address is selected. */
+    val replaceLength: Int = 0,
+)
 
 object EmailSuggestionManager {
     const val PREF_DOMAINS = "slei_email_suggestion_domains"
@@ -42,28 +47,43 @@ object EmailSuggestionManager {
         context: Context,
         textBeforeCursor: String,
         committedTextForLearning: String = textBeforeCursor,
+        minimumLocalPartLength: Int = 3,
+        allowLocalPartSuggestions: Boolean = true,
     ): List<EmailSuggestion> {
         // Locked (before first unlock): no learning, no reading of credential-encrypted prefs.
         if (context.isUserLocked) return emptyList()
         rememberCompletedEmails(context, committedTextForLearning)
-        val token = emailPrefix.find(textBeforeCursor.takeLast(160))?.value ?: return emptyList()
-        val at = token.lastIndexOf('@')
-        if (at <= 0) return emptyList()
-        val typedDomain = token.substring(at + 1)
-        val learned = learnedEmails(context)
-            .asSequence()
-            .filter { it.startsWith(token, ignoreCase = true) && it.length > token.length }
-            .map { EmailSuggestion(it, it.substring(token.length)) }
-        val domains = configuredDomains(context)
-            .asSequence()
-            .filter { it.startsWith(typedDomain, ignoreCase = true) && it.length > typedDomain.length }
-            .map { EmailSuggestion(it, it.substring(typedDomain.length)) }
-        return (learned + domains)
-            .distinctBy { it.label.lowercase() }
-            .take(MAX_SUGGESTIONS)
-            .toList()
+        val tail = textBeforeCursor.takeLast(160)
+        val token = emailPrefix.find(tail)?.value
+        if (token != null) {
+            val at = token.lastIndexOf('@')
+            if (at <= 0) return emptyList()
+            val typedDomain = token.substring(at + 1)
+            val learned = learnedEmails(context)
+                .asSequence()
+                .filter { it.startsWith(token, ignoreCase = true) && it.length > token.length }
+                .map { EmailSuggestion(it, it.substring(token.length)) }
+            val domains = configuredDomains(context)
+                .asSequence()
+                .filter { it.startsWith(typedDomain, ignoreCase = true) && it.length > typedDomain.length }
+                .map { EmailSuggestion(it, it.substring(typedDomain.length)) }
+            return (learned + domains)
+                .distinctBy { it.label.lowercase() }
+                .take(MAX_SUGGESTIONS)
+                .toList()
+        }
+
+        if (!allowLocalPartSuggestions) return emptyList()
+        val localPartToken = EmailSuggestionRules.localPartTokenBeforeCursor(tail) ?: return emptyList()
+        return EmailSuggestionRules.localPartSuggestions(
+            learnedEmailsNewestFirst = learnedEmails(context),
+            typedToken = localPartToken,
+            minimumLength = minimumLocalPartLength,
+        )
     }
 
+    /** True when learned address suggestions can be shown under the current learning preference. */
+    fun hasLearnedAddresses(context: Context): Boolean = learnedEmails(context).isNotEmpty()
     fun hasActivePrefix(textBeforeCursor: String): Boolean =
         emailPrefix.containsMatchIn(textBeforeCursor.takeLast(160))
 
