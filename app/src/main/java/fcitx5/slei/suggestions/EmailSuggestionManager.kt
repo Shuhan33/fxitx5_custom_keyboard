@@ -201,6 +201,7 @@ object EmailSuggestionManager {
             .map { it.value }
             .filter(::isValidEmail)
             .distinct()
+            .toList()
 
     internal fun extractTrailingAddress(text: String): String? {
         val tail = text.takeLast(MAX_EMAIL_CONTEXT_CHARS)
