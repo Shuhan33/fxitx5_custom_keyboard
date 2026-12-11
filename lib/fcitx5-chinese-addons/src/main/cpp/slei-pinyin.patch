@@ -12,7 +12,7 @@ index dc23706..4f9393c 100644
  if (ENABLE_DATA)
  
 diff --git a/im/pinyin/pinyin.cpp b/im/pinyin/pinyin.cpp
-index 513a8d4..3e74ef8 100644
+index 513a8d4..b13dc50 100644
 --- a/im/pinyin/pinyin.cpp
 +++ b/im/pinyin/pinyin.cpp
 @@ -1,8 +1,14 @@
@@ -196,7 +196,7 @@ index 513a8d4..3e74ef8 100644
          auto &inputPanel = inputContext->inputPanel();
          inputPanel.setCandidateList(std::move(candidateList));
      } else {
-@@ -289,6 +410,354 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
+@@ -289,6 +410,380 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
      inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
  }
  
@@ -204,6 +204,8 @@ index 513a8d4..3e74ef8 100644
 +constexpr std::string_view sleiPredictBlockFile =
 +    "pinyin/slei_predict_block.txt";
 +constexpr std::string_view sleiMisreadingFile = "pinyin/slei_misreading.txt";
++constexpr std::string_view sleiMisreadingExtraFile =
++    "pinyin/slei_misreading_extra.txt";
 +
 +std::string sleiPredictBlockKey(const std::string &previous,
 +                                const std::string &word) {
@@ -379,12 +381,11 @@ index 513a8d4..3e74ef8 100644
 +void PinyinEngine::sleiLoadMisreadings() {
 +    sleiMisreadings_.clear();
 +    sleiMisreadingIndex_.clear();
-+    auto file = StandardPaths::global().open(StandardPathsType::PkgData,
-+                                             sleiMisreadingFile);
-+    if (!file.isValid()) {
++    const auto load = [this](auto &file, bool extra) {
++      if (!file.isValid()) {
 +        return;
-+    }
-+    try {
++      }
++      try {
 +        IFDStreamBuf buffer(file.fd());
 +        std::istream in(&buffer);
 +        std::string line;
@@ -401,15 +402,33 @@ index 513a8d4..3e74ef8 100644
 +            if (fields.size() != 4 || fields[0].empty() || fields[2].empty()) {
 +                continue;
 +            }
++            const auto length = utf8::lengthValidated(fields[0]);
++            const auto correctParts = stringutils::split(fields[1], "'", stringutils::SplitBehavior::KeepEmpty);
++            const auto readingParts = stringutils::split(fields[2], " ", stringutils::SplitBehavior::KeepEmpty);
++            if (length == 0 || length == utf8::INVALID_LENGTH ||
++                length != correctParts.size() || length != readingParts.size() ||
++                std::any_of(readingParts.begin(), readingParts.end(), [](const auto &part) { return part.empty(); })) {
++                continue;
++            }
++            if (extra && std::any_of(sleiMisreadings_.begin(), sleiMisreadings_.end(),
++                                     [&](const auto &entry) { return entry.word == fields[0]; })) {
++                continue;
++            }
 +            std::vector<char> correct;
 +            try {
 +                correct = libime::PinyinEncoder::encodeFullPinyin(fields[1]);
 +            } catch (const std::exception &) {
 +                continue;
 +            }
++            if (correct.empty()) {
++                continue;
++            }
 +            std::vector<std::pair<std::string, std::string>> wrongReadings;
 +            for (const auto &wrong : stringutils::split(fields[3], "|")) {
 +                try {
++                    if (stringutils::split(wrong, "'", stringutils::SplitBehavior::KeepEmpty).size() != length) {
++                        continue;
++                    }
 +                    auto encoded = libime::PinyinEncoder::encodeFullPinyin(wrong);
 +                    if (encoded.empty() || encoded == correct) {
 +                        continue;
@@ -433,9 +452,16 @@ index 513a8d4..3e74ef8 100644
 +                }
 +            }
 +        }
-+    } catch (const std::exception &e) {
++      } catch (const std::exception &e) {
 +        PINYIN_ERROR() << "Failed to load misreading table: " << e.what();
-+    }
++      }
++    };
++    auto bundled = StandardPaths::global().open(StandardPathsType::PkgData,
++                                                sleiMisreadingFile);
++    load(bundled, false);
++    auto extra = StandardPaths::global().open(StandardPathsType::PkgData,
++                                              sleiMisreadingExtraFile, StandardPathsMode::User);
++    load(extra, true);
 +}
 +
 +std::vector<std::string>
@@ -551,7 +577,7 @@ index 513a8d4..3e74ef8 100644
  #ifdef FCITX_HAS_LUA
  std::vector<std::string>
  PinyinEngine::luaCandidateTrigger(InputContext *ic,
-@@ -545,15 +1014,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -545,15 +1040,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
              selectedLength <= context.cursor()) {
              auto [hasUpper, engNess] =
                  englishNess(parsedPy, context.useShuangpin());
@@ -602,7 +628,7 @@ index 513a8d4..3e74ef8 100644
  
                  // Our hint doesn't work well with mixed case, so, always put a
                  // word as is.
-@@ -612,6 +1113,60 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -612,6 +1139,60 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
          }
          /// }}}
  
@@ -663,7 +689,7 @@ index 513a8d4..3e74ef8 100644
          const auto candidateCompare = [](const auto &lhs, const auto &rhs) {
              return lhs->sortOrder() < rhs->sortOrder();
          };
-@@ -627,17 +1182,31 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -627,17 +1208,31 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
              auto candidateString = candidate.toString();
              auto iter = customCandidateMap.find(candidateString);
              CandidateOrder order{idx, customCandidateMap.size()};
@@ -697,7 +723,7 @@ index 513a8d4..3e74ef8 100644
                  pinyinCandidate.get());
              if (iter != customCandidateMap.end()) {
                  if (dynamic_cast<CustomPhraseCandidateWord *>(
-@@ -654,6 +1223,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -654,6 +1249,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                  candidate->setPinyinInComment();
              }
          }
@@ -712,7 +738,7 @@ index 513a8d4..3e74ef8 100644
          size_t middle = candidates.size();
          for (auto &[_, candidate] : customCandidateMap) {
              candidates.push_back(std::move(candidate));
-@@ -670,7 +1247,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
+@@ -670,7 +1273,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
          for (auto &candidatePtr : candidates) {
              // Candidate pointer shall still valid here.
              auto *candidate = candidatePtr.get();
@@ -721,7 +747,7 @@ index 513a8d4..3e74ef8 100644
  
              std::vector<std::string> luaExtraCandidates;
  #ifdef FCITX_HAS_LUA
-@@ -809,6 +1386,9 @@ PinyinEngine::PinyinEngine(Instance *instance)
+@@ -809,6 +1412,9 @@ PinyinEngine::PinyinEngine(Instance *instance)
          }
      } while (0);
  
@@ -731,7 +757,7 @@ index 513a8d4..3e74ef8 100644
      ime_->setScoreFilter(1);
      loadBuiltInDict();
      reloadConfig();
-@@ -1175,6 +1755,34 @@ void PinyinEngine::populateConfig() {
+@@ -1175,6 +1781,34 @@ void PinyinEngine::populateConfig() {
                                 ? libime::PinyinDictFlag::NoFlag
                                 : libime::PinyinDictFlag::Disabled);
  
@@ -766,7 +792,7 @@ index 513a8d4..3e74ef8 100644
      pyConfig_ = config_;
  }
  
-@@ -1531,6 +2139,11 @@ void PinyinEngine::updateFilter(InputContext *inputContext) {
+@@ -1531,6 +2165,11 @@ void PinyinEngine::updateFilter(InputContext *inputContext) {
                          return false;
                      }
                      auto str = candidate.text().toStringForCommit();
@@ -778,7 +804,7 @@ index 513a8d4..3e74ef8 100644
                      if (auto length = utf8::lengthValidated(str);
                          length != utf8::INVALID_LENGTH && length >= 1) {
                          auto charRange = utf8::MakeUTF8CharRange(str);
-@@ -1999,6 +2612,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+@@ -1999,6 +2638,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
          return;
      }
  
@@ -800,7 +826,7 @@ index 513a8d4..3e74ef8 100644
      // Small hack to debug tabbed candidate on desktop.
  #if 0
      KeyList list;
-@@ -2234,6 +2862,11 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+@@ -2234,6 +2888,11 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                  const auto &candidate =
                      candidateList->candidate(candidateList->cursorIndex());
                  auto str = candidate.text().toStringForCommit();

@@ -25,6 +25,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -211,6 +212,7 @@ class FcitxApplication : Application() {
             .onFailure { Timber.w(it, "InputStatsManager init failed, stats stay disabled") }
         ThemeManager.init(resources.configuration)
         if (!isDirectBootMode) {
+            coroutineScope.launch(Dispatchers.IO) { installPersonalMisreadingAsset() }
             UserConfigFiles.seedBundledDefaultsIfMissing()
             val weightPref = AppPrefs.getInstance().advanced.userHistoryWeightPercent
             UserConfigFiles.syncHistoryWeightPercent(weightPref.getValue())
@@ -246,6 +248,32 @@ class FcitxApplication : Application() {
             addAction(Intent.ACTION_PACKAGE_REPLACED)
             addDataScheme("package")
         })
+    }
+
+    // FCITX_DATA_HOME is set by native-lib.cpp to this same external-files
+    // directory (with filesDir as fallback). No asset means leave user data alone.
+    private fun installPersonalMisreadingAsset() {
+        val bytes = try {
+            assets.open("slei/slei_misreading_extra.txt").use { it.readBytes() }
+        } catch (_: java.io.FileNotFoundException) {
+            return
+        } catch (e: java.io.IOException) {
+            Timber.w(e, "Could not read personal misreading asset")
+            return
+        }
+        runCatching {
+            val target = File(getExternalFilesDir(null) ?: filesDir, "data/pinyin/slei_misreading_extra.txt")
+            // Compare complete content, so changes cannot be missed by a stale header.
+            if (target.isFile && target.readBytes().contentEquals(bytes)) return
+            check(target.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
+            val temp = File.createTempFile("slei-misreading-", ".tmp", target.parentFile)
+            try {
+                temp.writeBytes(bytes)
+                check(temp.renameTo(target)) { "Cannot replace personal misreading table" }
+            } finally {
+                temp.delete()
+            }
+        }.onFailure { Timber.w(it, "Could not install personal misreading asset") }
     }
 
     private fun wrapChineseLocale(base: Context): Context {

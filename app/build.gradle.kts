@@ -25,6 +25,18 @@ val imeSettingsActivity = "$packageBase.ui.main.MainActivity"
 val includeMainlineFlavor =
     providers.gradleProperty("includeMainlineFlavor").map(String::toBoolean).orElse(false)
 
+// Optional personal data is generated into build/, never the tracked asset tree.
+val personalMisreadingAssets = layout.buildDirectory.dir("generated/personalMisreadingAssets")
+val preparePersonalMisreadingAssets = tasks.register<Sync>("preparePersonalMisreadingAssets") {
+    from(rootProject.file("local-data/slei_misreading_extra.txt")) {
+        into("slei")
+    }
+    into(personalMisreadingAssets)
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(preparePersonalMisreadingAssets)
+}
+
 android {
     lint {
         // This personal distribution intentionally uses the Chinese base UI.
@@ -32,6 +44,7 @@ android {
         // translations inherited from the multilingual upstream project.
         disable += "MissingTranslation"
     }
+    sourceSets.getByName("main").assets.srcDir(personalMisreadingAssets)
     namespace = packageBase
 
     defaultConfig {
