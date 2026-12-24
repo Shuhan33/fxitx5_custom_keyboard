@@ -4,11 +4,14 @@
  */
 package org.fcitx.fcitx5.android.data
 
+import fcitx5.slei.suggestions.EmailSuggestionManager
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.encodeToStream
 import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.clipboardsync.ClipboardSyncPrivatePrefs
+import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
 import org.fcitx.fcitx5.android.utils.Const
 import org.fcitx.fcitx5.android.utils.appContext
 import org.fcitx.fcitx5.android.utils.errorRuntime
@@ -32,6 +35,13 @@ object UserDataManager {
         val versionCode: Long,
         val versionName: String,
         val exportTime: Long
+    )
+
+    /** Private data left out of an export unless the user asks for it. The zip is not encrypted. */
+    data class ExportOptions(
+        val clipboard: Boolean = false,
+        val learnedEmails: Boolean = false,
+        val syncCredentials: Boolean = false
     )
 
     // Allow importing user data from any build variant of Fcitx5 Android
@@ -69,7 +79,7 @@ object UserDataManager {
      * across upstream, fx and mainline builds. Other variants' preferences XML files
      * are skipped (mirrors the importer's behavior).
      */
-    private fun writeSharedPrefsTree(srcDir: File, dest: ZipOutputStream) {
+    private fun writeSharedPrefsTree(srcDir: File, dest: ZipOutputStream, options: ExportOptions) {
         val destPrefix = "shared_prefs"
         val currentPrefsFileName = "${appContext.packageName}_preferences.xml"
         val canonicalPrefsFileName = "${canonicalExportPackageName}_preferences.xml"
@@ -82,6 +92,13 @@ object UserDataManager {
                 return@forEach
             }
             if (!f.isFile) return@forEach
+            // startsWith also covers the ".xml.bak" copy Android keeps during a write
+            if (!options.learnedEmails &&
+                f.name.startsWith("${EmailSuggestionManager.LEARNED_PREFS_FILE}.xml")
+            ) return@forEach
+            if (!options.syncCredentials &&
+                f.name.startsWith("${ClipboardSyncPrivatePrefs.FILE_NAME}.xml")
+            ) return@forEach
             val mappedRelated = when {
                 f.name == currentPrefsFileName ->
                     related.substring(0, related.length - f.name.length) + canonicalPrefsFileName
@@ -100,12 +117,25 @@ object UserDataManager {
     private val recentlyUsedDir = appContext.filesDir.resolve(RecentlyUsed.DIR_NAME)
 
     @OptIn(ExperimentalSerializationApi::class)
-    fun export(dest: OutputStream, timestamp: Long = System.currentTimeMillis()) = runCatching {
+    fun export(
+        dest: OutputStream,
+        timestamp: Long = System.currentTimeMillis(),
+        options: ExportOptions = ExportOptions()
+    ) = runCatching {
         ZipOutputStream(dest.buffered()).use { zipStream ->
             // shared_prefs (current variant's prefs XML renamed to canonical upstream name)
-            writeSharedPrefsTree(sharedPrefsDir, zipStream)
-            // databases
-            writeFileTree(dataBasesDir, "databases", zipStream)
+            writeSharedPrefsTree(sharedPrefsDir, zipStream, options)
+            // databases (the clipboard history is the only one)
+            if (options.clipboard) {
+                // internal cache: this copy must not land on shared storage
+                val snapshotDir = File(appContext.cacheDir, "clipboard_export_$timestamp")
+                try {
+                    ClipboardManager.copyDatabaseTo(snapshotDir)
+                    writeFileTree(snapshotDir, "databases", zipStream)
+                } finally {
+                    snapshotDir.deleteRecursively()
+                }
+            }
             // external
             writeFileTree(externalDir, "external", zipStream)
             // recently_used moved to SharedPreference and shoud not be exported
@@ -194,7 +224,14 @@ object UserDataManager {
                 }
                 // Copy shared_prefs with package name renaming
                 copySharedPrefs(File(tempDir, "shared_prefs"), sharedPrefsDir, metadata.packageName)
-                copyDir(File(tempDir, "databases"), dataBasesDir)
+                val importedDatabases = File(tempDir, "databases")
+                if (File(importedDatabases, ClipboardManager.DATABASE_NAME).isFile) {
+                    // A journal left from the current database would corrupt the imported one.
+                    listOf("-wal", "-shm", "-journal").forEach {
+                        File(dataBasesDir, ClipboardManager.DATABASE_NAME + it).delete()
+                    }
+                }
+                copyDir(importedDatabases, dataBasesDir)
                 copyDir(File(tempDir, "external"), externalDir)
                 // Rewrite absolute custom button icon paths (which embed the source
                 // build's applicationId) to the portable relative form, so imported

@@ -13,6 +13,8 @@
         <!-- Typed-text statistics and learned email addresses are personal input history. -->
         <exclude domain="file" path="slei/input_stats.json" />
         <exclude domain="file" path="slei/input_stats.json.tmp" />
+        <exclude domain="file" path="slei/input_stats.json.bak" />
+        <exclude domain="file" path="slei/input_stats.json.corrupt" />
         <exclude domain="sharedpref" path="slei_learned_emails.xml" />
         <exclude domain="sharedpref" path="clipboard_sync_private.xml" />
         <exclude
@@ -27,6 +29,10 @@
         <exclude
             domain="file"
             path="README.md" />
+        <!-- Learned words and typing history. Moving directly to a new phone still copies them. -->
+        <exclude domain="external" path="data/pinyin/user.history" />
+        <exclude domain="external" path="data/pinyin/user.dict" />
+        <exclude domain="external" path="data/pinyin/slei_predict_block.txt" />
     </cloud-backup>
     <device-transfer>
         <!-- Clipboard history can contain copied credentials and one-time codes. -->
@@ -41,6 +47,8 @@
         <!-- Typed-text statistics and learned email addresses are personal input history. -->
         <exclude domain="file" path="slei/input_stats.json" />
         <exclude domain="file" path="slei/input_stats.json.tmp" />
+        <exclude domain="file" path="slei/input_stats.json.bak" />
+        <exclude domain="file" path="slei/input_stats.json.corrupt" />
         <exclude domain="sharedpref" path="slei_learned_emails.xml" />
         <exclude domain="sharedpref" path="clipboard_sync_private.xml" />
         <exclude

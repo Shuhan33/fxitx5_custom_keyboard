@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 import java.io.InputStream
 import java.io.OutputStream
 import java.text.SimpleDateFormat
@@ -192,7 +193,7 @@ object InputStatsManager {
     /** Bytes used by the persisted stats file. 0 when absent or before storage is available. Blocking I/O: call off the main thread. */
     fun storedFileBytes(): Long {
         if (!::applicationContext.isInitialized) return 0L
-        return statsFile().takeIf { it.isFile }?.length() ?: 0L
+        return store.totalBytes()
     }
 
     suspend fun exportTo(output: OutputStream) = withContext(Dispatchers.IO) {
@@ -259,6 +260,7 @@ object InputStatsManager {
             }
             working.updatedAt = System.currentTimeMillis()
             writeLocked()
+            store.deleteOldCopies()
         }
     }
 
@@ -274,18 +276,18 @@ object InputStatsManager {
             w.hiddenPhrases.add(normalized)
             w.updatedAt = System.currentTimeMillis()
             writeLocked()
+            store.deleteOldCopies()
         }
     }
 
-    private fun statsFile() = applicationContext.filesDir.resolve("slei/input_stats.json")
+    private val store by lazy {
+        StatsFileStore(applicationContext.filesDir.resolve("slei/input_stats.json"))
+    }
 
     private fun ensureLoadedLocked() {
-        // Not initialized (user still locked): nothing to load, and statsFile() would throw.
+        // Not initialized (user still locked): nothing to load, and [store] would throw.
         if (loaded || !::applicationContext.isInitialized) return
-        val decoded = runCatching {
-            val file = statsFile()
-            if (file.exists()) json.decodeFromString<InputStatsData>(file.readText()) else InputStatsData()
-        }.getOrDefault(InputStatsData())
+        val decoded = store.load { json.decodeFromString<InputStatsData>(it) } ?: InputStatsData()
         working = WorkingStats.from(decoded)
         pruneLocked()
         loaded = true
@@ -363,7 +365,7 @@ object InputStatsManager {
         flushJob = scope.launch {
             delay(FLUSH_DELAY_MS)
             mutex.withLock {
-                writeLocked()
+                flushLocked()
                 flushJob = null
             }
         }
@@ -376,7 +378,7 @@ object InputStatsManager {
             mutex.withLock {
                 flushJob?.cancel()
                 flushJob = null
-                if (loaded) writeLocked()
+                if (loaded) flushLocked()
             }
         }
     }
@@ -388,7 +390,7 @@ object InputStatsManager {
             mutex.withLock {
                 flushJob?.cancel()
                 flushJob = null
-                if (loaded) writeLocked()
+                if (loaded) flushLocked()
             }
         }
     }
@@ -396,14 +398,12 @@ object InputStatsManager {
     private fun writeLocked() {
         if (!::applicationContext.isInitialized) return
         pruneLocked()
-        val file = statsFile()
-        file.parentFile?.mkdirs()
-        val temp = file.resolveSibling("${file.name}.tmp")
-        temp.writeText(json.encodeToString(working.toData()))
-        if (!temp.renameTo(file)) {
-            file.writeText(temp.readText())
-            temp.delete()
-        }
+        store.write(json.encodeToString(working.toData()))
+    }
+
+    /** Background save. On failure (e.g. storage full) counters stay in memory and the next flush retries. */
+    private fun flushLocked() {
+        runCatching { writeLocked() }.onFailure { Timber.w(it, "Could not save input stats") }
     }
 
     private const val FLUSH_DELAY_MS = 2_000L

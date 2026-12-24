@@ -41,6 +41,8 @@ class AdvancedSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance(
 
     private var exportTimestamp = System.currentTimeMillis()
 
+    private var exportOptions = UserDataManager.ExportOptions()
+
     private lateinit var exportLauncher: ActivityResultLauncher<String>
 
     private lateinit var importLauncher: ActivityResultLauncher<String>
@@ -95,7 +97,7 @@ class AdvancedSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance(
                     try {
                         withContext(Dispatchers.IO) {
                             val outputStream = ctx.contentResolver.openOutputStream(uri)!!
-                            UserDataManager.export(outputStream, exportTimestamp).getOrThrow()
+                            UserDataManager.export(outputStream, exportTimestamp, exportOptions).getOrThrow()
                         }
                     } catch (e: Exception) {
                         e.printStackTrace()
@@ -109,6 +111,17 @@ class AdvancedSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance(
             this
         ) { _, _ ->
             allowedPrefixesPreference?.summary = allowedPrefixesSummaryText()
+        }
+    }
+
+    private fun startExport(options: UserDataManager.ExportOptions) {
+        lifecycleScope.withLoadingDialog(requireContext()) {
+            viewModel.fcitx.runOnReady {
+                save()
+            }
+            exportOptions = options
+            exportTimestamp = System.currentTimeMillis()
+            exportLauncher.launch("fcitx5-android_${iso8601UTCDateTime(exportTimestamp)}.zip")
         }
     }
 
@@ -145,13 +158,28 @@ class AdvancedSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance(
             }) else null
         )
         screen.addPreference(R.string.export_user_data) {
-            lifecycleScope.withLoadingDialog(ctx) {
-                viewModel.fcitx.runOnReady {
-                    save()
+            val labels = arrayOf(
+                getString(R.string.export_include_clipboard),
+                getString(R.string.export_include_emails),
+                getString(R.string.export_include_sync_credentials)
+            )
+            val checked = BooleanArray(labels.size)
+            AlertDialog.Builder(ctx)
+                .setTitle(R.string.export_include_title)
+                .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                    checked[which] = isChecked
                 }
-                exportTimestamp = System.currentTimeMillis()
-                exportLauncher.launch("fcitx5-android_${iso8601UTCDateTime(exportTimestamp)}.zip")
-            }
+                .setPositiveButton(R.string.export_user_data) { _, _ ->
+                    startExport(
+                        UserDataManager.ExportOptions(
+                            clipboard = checked[0],
+                            learnedEmails = checked[1],
+                            syncCredentials = checked[2]
+                        )
+                    )
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
         screen.addPreference(R.string.clear_cache) {
             lifecycleScope.launch {

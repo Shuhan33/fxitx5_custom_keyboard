@@ -54,6 +54,7 @@ import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import fcitx5.slei.learning.LearnedDataSavePolicy
 import fcitx5.slei.performance.SleiLifecycleBreadcrumbs
 import fcitx5.slei.performance.SleiPerformanceMetrics
 import fcitx5.slei.privacy.DeviceLockGate
@@ -62,11 +63,13 @@ import fcitx5.slei.stats.StatsPhrasePolicy
 import fcitx5.slei.suggestions.EmailSuggestion
 import fcitx5.slei.suggestions.EmailSuggestionManager
 import fcitx5.slei.suggestions.EmailSuggestionRules
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.BuildConfig
@@ -694,6 +697,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 rebindCurrentInputStateToFcitx()
             }
             is FcitxEvent.CommitStringEvent -> {
+                learnedDataSavePolicy.markChanged()
                 commitText(event.data.text, event.data.cursor)
             }
             is FcitxEvent.KeyEvent -> event.data.let event@{
@@ -1392,10 +1396,42 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         lastKnownConfig = newConfig
     }
 
+    private val learnedDataSavePolicy = LearnedDataSavePolicy()
+    private var learnedDataSaveJob: Job? = null
+
+    /** The word menu can forget learned words without committing any text. */
+    fun markLearnedDataChanged() = learnedDataSavePolicy.markChanged()
+
+    /**
+     * Write learned words soon after the keyboard hides, because the system often kills the process
+     * long before the engine's own periodic save. Saving blocks the engine thread, so it is
+     * cancelled when the keyboard comes back first and rescheduled on the next hide.
+     */
+    private fun scheduleLearnedDataSave() {
+        learnedDataSaveJob?.cancel()
+        val wait = learnedDataSavePolicy.delayFrom(SystemClock.elapsedRealtime()) ?: return
+        learnedDataSaveJob = lifecycleScope.launch {
+            delay(wait)
+            val startedAt = SystemClock.elapsedRealtime()
+            // Before saving, so that a change arriving meanwhile still counts as unsaved.
+            learnedDataSavePolicy.markSaved(startedAt)
+            try {
+                fcitx.runOnReady { save() }
+            } catch (e: CancellationException) {
+                learnedDataSavePolicy.markChanged()
+                throw e
+            }
+            SleiLifecycleBreadcrumbs.mark(
+                "learned data saved dur=${SystemClock.elapsedRealtime() - startedAt}ms"
+            )
+        }
+    }
+
     override fun onWindowShown() {
         super.onWindowShown()
         val shownStart = SystemClock.elapsedRealtime()
         SleiLifecycleBreadcrumbs.mark("onWindowShown")
+        learnedDataSaveJob?.cancel()
         SleiPerformanceMetrics.markWindowShown(serviceOrdinal)
         highlightColor =
             styledColorOrDefault(android.R.attr.colorAccent, DefaultHighlightColor).alpha(0.4f)
@@ -1408,6 +1444,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onWindowHidden() {
         super.onWindowHidden()
         SleiLifecycleBreadcrumbs.mark("onWindowHidden")
+        scheduleLearnedDataSave()
         // Safe point to consume a deferred theme change: rebuilding InputView(s)
         // costs seconds on the main thread, which is only invisible to the user
         // while the keyboard window is not shown.

@@ -68,6 +68,7 @@ abstract class BaseInputView(
         }
 
     private fun triggerCandidateAction(idx: Int, actionIdx: Int) {
+        service.markLearnedDataChanged()
         fcitx.runIfReady { triggerCandidateAction(idx, actionIdx) }
     }
 

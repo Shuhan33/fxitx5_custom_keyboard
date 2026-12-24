@@ -35,6 +35,7 @@ import org.fcitx.fcitx5.android.utils.WeakHashSet
 import org.fcitx.fcitx5.android.utils.appContext
 import org.fcitx.fcitx5.android.utils.clipboardManager
 import timber.log.Timber
+import java.io.File
 
 object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
     CoroutineScope by CoroutineScope(SupervisorJob() + Dispatchers.Default) {
@@ -84,6 +85,8 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
      * recent-copy hint works, but are removed after [SENSITIVE_RETENTION_MS] unless pinned.
      */
     private const val SENSITIVE_RETENTION_MS = 60_000L
+
+    const val DATABASE_NAME = "clbdb"
 
     private val sensitiveAutoDeletePref = AppPrefs.getInstance().clipboard.clipboardSensitiveAutoDelete
 
@@ -227,7 +230,7 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
 
     fun init(context: Context) {
         clbDb = Room
-            .databaseBuilder(context, ClipboardDatabase::class.java, "clbdb")
+            .databaseBuilder(context, ClipboardDatabase::class.java, DATABASE_NAME)
             // allow wipe the database instead of crashing when downgrade
             .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
@@ -489,6 +492,24 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
 
     suspend fun realDelete() {
         clbDao.realDelete()
+    }
+
+    /**
+     * Copy the live database into [dir] as one consistent snapshot. Blocking: call off the main thread.
+     * Holding a write transaction keeps other writers out between copying the main file and its WAL.
+     */
+    fun copyDatabaseTo(dir: File) {
+        val db = clbDb.openHelper.writableDatabase
+        db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        val main = File(checkNotNull(db.path) { "Clipboard database has no path" })
+        clbDb.runInTransaction(Runnable {
+            dir.mkdirs()
+            main.copyTo(File(dir, main.name), overwrite = true)
+            val wal = File("${main.path}-wal")
+            if (wal.isFile && wal.length() > 0L) {
+                wal.copyTo(File(dir, wal.name), overwrite = true)
+            }
+        })
     }
 
     suspend fun nukeTable() {
