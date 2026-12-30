@@ -126,7 +126,11 @@ class CloudVoiceController(
         val config = withContext(Dispatchers.IO) { loadConfig() }
         val pcm = record(session, stop)
         VoiceAudio.problem(pcm)?.let { throw VoiceAsrException(it) }
-        return recognize(config, pcm)
+        val text = recognize(config, pcm)
+        val dropFullStop = withContext(Dispatchers.IO) {
+            VoiceSettings.open(service)?.dropTrailingFullStop == true
+        }
+        return if (dropFullStop) VoiceText.dropTrailingFullStop(text) else text
     }
 
     /** Sends the recording and notes how long it took. The usage record holds no audio or text. */

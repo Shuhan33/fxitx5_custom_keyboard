@@ -43,6 +43,11 @@ class VoiceSettings private constructor(private val prefs: SharedPreferences) {
         get() = prefs.getString(providerKey(KEY_API_KEY), null).orEmpty()
         set(value) = prefs.edit().putString(providerKey(KEY_API_KEY), value).apply()
 
+    /** Off by default: the text is typed exactly as the service returned it. */
+    var dropTrailingFullStop: Boolean
+        get() = prefs.getBoolean(KEY_DROP_TRAILING_FULL_STOP, false)
+        set(value) = prefs.edit().putBoolean(KEY_DROP_TRAILING_FULL_STOP, value).apply()
+
     /** Only the custom service stores this; the others always use their own format. */
     var format: VoiceApiFormat
         get() = provider.fixedFormat
@@ -103,6 +108,7 @@ class VoiceSettings private constructor(private val prefs: SharedPreferences) {
         private const val KEY_MODEL = "model"
         private const val KEY_FORMAT = "format"
         private const val KEY_API_KEY = "api_key"
+        private const val KEY_DROP_TRAILING_FULL_STOP = "drop_trailing_full_stop"
         private const val KEY_CONSENT_HOST = "consent_host"
         private const val KEY_PREVIOUS_SPACE_BEHAVIOR = "previous_space_behavior"
 

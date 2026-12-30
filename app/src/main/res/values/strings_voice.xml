@@ -7,6 +7,8 @@
     <string name="voice_category_usage">使用</string>
     <string name="voice_enable">长按空格说话</string>
     <string name="voice_enable_summary">开启后，长按空格键原来的功能会被替换；关闭时自动恢复</string>
+    <string name="voice_drop_full_stop">去掉末尾句号</string>
+    <string name="voice_drop_full_stop_summary">自动删除识别结果最后的句号；问号、叹号和省略号保留</string>
     <string name="voice_microphone_permission">麦克风权限</string>
     <string name="voice_permission_granted">已允许</string>
     <string name="voice_permission_missing">未允许，点按授权</string>

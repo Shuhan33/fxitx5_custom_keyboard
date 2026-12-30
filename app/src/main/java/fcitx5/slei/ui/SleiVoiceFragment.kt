@@ -96,6 +96,18 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
                         false
                     }
                 }.also { addPreference(it) }
+                addPreference(SwitchPreferenceCompat(ctx).apply {
+                    setTitle(R.string.voice_drop_full_stop)
+                    setSummary(R.string.voice_drop_full_stop_summary)
+                    isIconSpaceReserved = false
+                    isSingleLineTitle = false
+                    isPersistent = false
+                    isChecked = settings.dropTrailingFullStop
+                    setOnPreferenceChangeListener { _, checked ->
+                        settings.dropTrailingFullStop = checked as Boolean
+                        true
+                    }
+                })
                 microphoneRow = row(ctx, R.string.voice_microphone_permission) {
                     if (VoiceInputAudioCapture.hasPermission(ctx)) openAppDetails()
                     else microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
