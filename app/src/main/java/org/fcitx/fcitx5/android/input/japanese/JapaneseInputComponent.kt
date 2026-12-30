@@ -12,6 +12,7 @@ import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.core.FcitxKeyMapping
 import org.fcitx.fcitx5.android.core.FormattedText
 import org.fcitx.fcitx5.android.core.InputMethodEntry
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcaster
@@ -22,6 +23,7 @@ import org.fcitx.fcitx5.android.input.dependency.inputMethodService
 import org.fcitx.fcitx5.android.input.keyboard.JapaneseKeyboard
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.keyboard.SpaceLongPressBehavior
 import org.fcitx.fcitx5.android.input.keyboard.TextKeyboard
 import org.fcitx.fcitx5.android.input.preedit.PreeditComponent
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
@@ -62,6 +64,8 @@ class JapaneseInputComponent :
     private var candidates: List<String> = emptyList()
 
     private val modeState = JapaneseInputModeState()
+
+    private val spaceLongPressBehavior by AppPrefs.getInstance().keyboard.spaceKeyLongPressBehavior
 
     override val isActive: Boolean
         get() = modeState.isActive
@@ -223,6 +227,7 @@ class JapaneseInputComponent :
             // common listener stop voice hold without committing Japanese text; the following
             // space tap must still be able to select the current candidate.
             is KeyAction.VoiceInputHoldEnd,
+            is KeyAction.VoiceInputHoldMove,
             is KeyAction.MoveSelectionAction -> return false
             is KeyAction.DeleteSelectionAction -> {
                 // backspace swipe-left over a composition discards it (CommonKeyActionListener
@@ -233,6 +238,11 @@ class JapaneseInputComponent :
             is KeyAction.ClearPreeditAction -> {
                 clearComposition()
                 return true
+            }
+            // Cloud voice input refuses to start over a composition, so leave the kana untouched.
+            is KeyAction.SpaceLongPressAction -> {
+                if (spaceLongPressBehavior != SpaceLongPressBehavior.CloudVoice) commitComposition()
+                return false
             }
             // No Shift on the Japanese keyboard; macro Caps actions are ignored here.
             is KeyAction.CapsAction -> return true

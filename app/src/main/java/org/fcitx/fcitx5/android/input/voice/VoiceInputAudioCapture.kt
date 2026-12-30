@@ -12,6 +12,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
+import org.fcitx.fcitx5.android.BuildConfig
 import timber.log.Timber
 import kotlin.concurrent.thread
 
@@ -109,7 +110,7 @@ class VoiceInputAudioCapture(
                     val pts = System.currentTimeMillis() - startedAt
                     onPcm(buf, 0, read, pts)
                     val rms = rmsOf(buf, read)
-                    if (pts - lastLevelLogAt >= 1000L) {
+                    if (BuildConfig.DEBUG && pts - lastLevelLogAt >= 1000L) {
                         lastLevelLogAt = pts
                         Log.i(TAG, "capture level rms=$rms read=$read pts=$pts")
                     }

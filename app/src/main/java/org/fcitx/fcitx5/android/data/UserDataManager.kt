@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.data
 
 import fcitx5.slei.suggestions.EmailSuggestionManager
+import fcitx5.slei.voice.VoiceSettings
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -96,6 +97,8 @@ object UserDataManager {
             if (!options.learnedEmails &&
                 f.name.startsWith("${EmailSuggestionManager.LEARNED_PREFS_FILE}.xml")
             ) return@forEach
+            // The voice service key and address never leave the device, not even on request.
+            if (f.name.startsWith("${VoiceSettings.FILE_NAME}.xml")) return@forEach
             if (!options.syncCredentials &&
                 f.name.startsWith("${ClipboardSyncPrivatePrefs.FILE_NAME}.xml")
             ) return@forEach
@@ -202,6 +205,8 @@ object UserDataManager {
                 sourceFile == exportedPrefsFile -> {
                     sourceFile.copyTo(File(target, "${currentPkgName}_preferences.xml"), overwrite = true)
                 }
+                // An imported archive must not decide where recordings are sent.
+                sourceFile.name.startsWith("${VoiceSettings.FILE_NAME}.xml") -> {}
                 sourceFile.name.endsWith("_preferences.xml") -> {
                     // Skip other package-specific files to avoid conflicts
                 }

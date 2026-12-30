@@ -113,7 +113,11 @@ sealed class KeyAction {
 
     data object SpaceLongPressAction : KeyAction()
 
-    data object VoiceInputHoldEnd : KeyAction()
+    /** The space key was released. [aborted] means the system took the touch away. */
+    data class VoiceInputHoldEnd(val aborted: Boolean = false) : KeyAction()
+
+    /** Finger position while the space key is held, in dp above the top edge of the key. */
+    data class VoiceInputHoldMove(val aboveKeyDp: Float) : KeyAction()
 
     data class LayerSwitchAction(
         val mode: LayerSwitchMode,

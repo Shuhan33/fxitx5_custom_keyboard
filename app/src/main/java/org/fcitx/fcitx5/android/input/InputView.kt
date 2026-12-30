@@ -80,6 +80,7 @@ import org.fcitx.fcitx5.android.input.picker.symbolPicker
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.font.FontProviders
 import fcitx5.slei.performance.SleiPerformanceMetrics
+import fcitx5.slei.voice.VoiceBarState
 import org.fcitx.fcitx5.android.input.preedit.PreeditComponent
 import org.fcitx.fcitx5.android.input.japanese.JapaneseInputComponent
 import org.fcitx.fcitx5.android.input.status.ButtonsAdjustingWindow
@@ -3513,6 +3514,10 @@ class InputView(
             KeyActionListener.Source.Keyboard
         )
     }
+
+    internal fun renderVoiceState(state: VoiceBarState) = kawaiiBar.renderVoiceState(state)
+
+    internal fun setVoiceLevel(rms: Int) = kawaiiBar.setVoiceLevel(rms)
 
     internal fun cancelOngoingKeyActions() {
         commonKeyActionListener.cancelOngoingActions()

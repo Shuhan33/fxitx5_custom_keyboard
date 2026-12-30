@@ -95,6 +95,12 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
     var onRepeatListener: ((View) -> Unit)? = null
     var onGestureListener: OnGestureListener? = null
 
+    /** Follows the finger after a long press fired. Swipe gestures are over at that point. */
+    var onHoldMoveListener: ((view: View, y: Float) -> Unit)? = null
+
+    /** The view dropped a long press without the regular [GestureType.Up] event. */
+    var onHoldCancelListener: (() -> Unit)? = null
+
     /** Optional delay for keys whose hold action should be harder to trigger accidentally. */
     var holdDelayOverrideMillis: Long? = null
 
@@ -161,6 +167,7 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
 
     fun cancelGestures() {
         isPressed = false
+        if (longPressTriggered) onHoldCancelListener?.invoke()
         resetState()
         additionalPointerSeen = false
         // reset double tap state on cancel
@@ -268,6 +275,7 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
                         isPressed = false
                     }
                 }
+                if (longPressTriggered) onHoldMoveListener?.invoke(this, y)
                 if (!activeSwipeEnabled || longPressTriggered || repeatStarted) return true
                 val countX = consumeSwipe(x, SwipeAxis.X)
                 val countY = consumeSwipe(y, SwipeAxis.Y)

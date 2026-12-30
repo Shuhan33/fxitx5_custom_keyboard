@@ -13,5 +13,6 @@ enum class SpaceLongPressBehavior(override val stringRes: Int) : ManagedPreferen
     ToggleActivate(R.string.space_behavior_activate),
     ShowPicker(R.string.space_behavior_picker),
     VoiceInput(R.string.space_behavior_voice_input),
-    VoiceInputHold(R.string.space_behavior_voice_input_hold);
+    VoiceInputHold(R.string.space_behavior_voice_input_hold),
+    CloudVoice(R.string.space_behavior_cloud_voice);
 }

@@ -111,6 +111,11 @@ class MainFragment : PaddingPreferenceFragment() {
                     SettingsRoute.Clipboard
                 )
                 addDestinationPreference(
+                    R.string.voice_title,
+                    R.drawable.ic_baseline_keyboard_voice_24,
+                    SettingsRoute.SleiVoice
+                )
+                addDestinationPreference(
                     R.string.slei_data_and_stats,
                     R.drawable.ic_baseline_list_alt_24,
                     SettingsRoute.SleiData

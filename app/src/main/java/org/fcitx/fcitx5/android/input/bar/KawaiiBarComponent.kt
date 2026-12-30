@@ -69,6 +69,8 @@ import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesMode
 import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateComponent
 import org.fcitx.fcitx5.android.input.clipboard.ClipboardWindow
 import fcitx5.slei.privacy.DeviceLockGate
+import fcitx5.slei.voice.VoiceBarState
+import fcitx5.slei.voice.VoiceBarView
 import org.fcitx.fcitx5.android.input.dependency.UniqueViewComponent
 import org.fcitx.fcitx5.android.input.dependency.context
 import org.fcitx.fcitx5.android.input.dependency.fcitx
@@ -82,6 +84,7 @@ import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.status.StatusAreaWindow
 import org.fcitx.fcitx5.android.input.wm.InputWindow
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
+import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
 import org.fcitx.fcitx5.android.utils.AppUtil
 import org.fcitx.fcitx5.android.utils.loadThumbnailBitmap
 import org.fcitx.fcitx5.android.core.SubtypeManager
@@ -807,35 +810,71 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
 
     private fun switchUiByState(state: KawaiiBarStateMachine.State) {
         val index = state.ordinal
-        if (view.displayedChild == index) return
+        if (barAnimator.displayedChild == index) return
         if (
-            view.displayedChild == KawaiiBarStateMachine.State.Idle.ordinal &&
+            barAnimator.displayedChild == KawaiiBarStateMachine.State.Idle.ordinal &&
             state == KawaiiBarStateMachine.State.Title
         ) {
             // An extended window replaces IdleUi immediately. End its unbounded button
             // ripples before the title bar is drawn in the same region.
             idleUi.clearTransientPressState()
         }
-        val new = view.getChildAt(index)
+        val new = barAnimator.getChildAt(index)
         if (new != titleUi.root) {
             titleUi.setReturnButtonOnClickListener { }
             titleUi.setTitle("")
             titleUi.removeExtension()
         }
-        view.displayedChild = index
+        barAnimator.displayedChild = index
+    }
+
+    private val barAnimator by lazy {
+        ViewAnimator(context).apply {
+            add(idleUi.root, lParams(matchParent, matchParent))
+            add(candidateUi.root, lParams(matchParent, matchParent))
+            add(titleUi.root, lParams(matchParent, matchParent))
+        }
+    }
+
+    private var voiceBar: VoiceBarView? = null
+
+    /** Covers the whole bar in every state, because voice input can start over candidates. */
+    fun renderVoiceState(state: VoiceBarState) {
+        if (state == VoiceBarState.Hidden) {
+            voiceBar?.visibility = View.GONE
+            barAnimator.visibility = View.VISIBLE
+            return
+        }
+        val bar = voiceBar ?: VoiceBarView(
+            context = context,
+            theme = theme,
+            onDismiss = { service.interruptCloudVoice() },
+            onOpenSettings = {
+                service.interruptCloudVoice()
+                AppUtil.launchMainToRoute(context, SettingsRoute.SleiVoice)
+            },
+        ).also {
+            voiceBar = it
+            view.addView(it, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        bar.render(state)
+        bar.visibility = View.VISIBLE
+        barAnimator.visibility = View.INVISIBLE
+    }
+
+    fun setVoiceLevel(rms: Int) {
+        voiceBar?.setLevel(rms)
     }
 
     override val view by lazy {
-        ViewAnimator(context).apply {
+        FrameLayout(context).apply {
             isFocusable = false
             isFocusableInTouchMode = false
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             backgroundColor =
                 if (ThemeManager.prefs.keyBorder.getValue()) Color.TRANSPARENT
                 else theme.barColor
-            add(idleUi.root, lParams(matchParent, matchParent))
-            add(candidateUi.root, lParams(matchParent, matchParent))
-            add(titleUi.root, lParams(matchParent, matchParent))
+            addView(barAnimator, FrameLayout.LayoutParams(matchParent, matchParent))
         }
     }
 

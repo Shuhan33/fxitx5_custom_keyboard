@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="space_behavior_cloud_voice">云端语音输入（按住说话）</string>
+
+    <!-- Settings page -->
+    <string name="voice_title">语音输入</string>
+    <string name="voice_category_usage">使用</string>
+    <string name="voice_enable">长按空格说话</string>
+    <string name="voice_enable_summary">开启后，长按空格键原来的功能会被替换；关闭时自动恢复</string>
+    <string name="voice_microphone_permission">麦克风权限</string>
+    <string name="voice_permission_granted">已允许</string>
+    <string name="voice_permission_missing">未允许，点按授权</string>
+    <string name="voice_category_service">识别服务</string>
+    <string name="voice_provider">服务</string>
+    <string name="voice_provider_mimo">小米 MiMo</string>
+    <string name="voice_provider_openai">OpenAI 兼容接口</string>
+    <string name="voice_api_key">API Key</string>
+    <string name="voice_api_key_set">已填写</string>
+    <string name="voice_api_key_hint">粘贴 API Key</string>
+    <string name="voice_api_key_keep_hint">已填写，留空则保持不变</string>
+    <string name="voice_api_key_help_mimo">在 MiMo 控制台创建。Token Plan 的 Key（tp- 或 ttp- 开头）要同时把接口地址改成套餐页面显示的地址，两种 Key 不能混用。</string>
+    <string name="voice_api_key_clear">清除</string>
+    <string name="voice_base_url">接口地址</string>
+    <string name="voice_base_url_hint">https://…/v1</string>
+    <string name="voice_base_url_help">只支持 HTTPS。留空恢复默认地址。</string>
+    <string name="voice_model">模型</string>
+    <string name="voice_model_hint">例如 whisper-1</string>
+    <string name="voice_language">识别语言</string>
+    <string name="voice_language_auto">自动</string>
+    <string name="voice_language_zh">中文</string>
+    <string name="voice_language_en">英文</string>
+    <string name="voice_not_set">未填写</string>
+    <string name="voice_save">保存</string>
+    <string name="voice_test">测试连接</string>
+    <string name="voice_test_summary">发送 1 秒静音，检查地址、Key 和模型是否可用</string>
+    <string name="voice_test_running">正在测试…</string>
+    <string name="voice_test_ok">连接成功，可以使用。</string>
+    <string name="voice_consent">按住空格说话时，录音会发送到 %1$s 进行识别，并按该服务的规则计费和处理。\n\n录音不会保存在手机上。</string>
+    <string name="voice_consent_agree">同意并开启</string>
+    <string name="voice_host_changed">接口地址已变更，请重新开启语音输入</string>
+    <string name="voice_category_about">说明</string>
+    <string name="voice_how_to_title">使用方法</string>
+    <string name="voice_how_to">按住空格键说话，松开后识别并输入。上滑到按键上方再松开可取消。单次最长 60 秒。\n\n还有未选完的拼音时不会开始录音，拼音保持不变。识别过程中继续打字会取消这次识别。</string>
+    <string name="voice_privacy_title">隐私</string>
+    <string name="voice_privacy">录音只在内存中，识别结束即丢弃。密码框、要求不学习的输入框和锁屏时不可用。API Key 只保存在本机，不进入系统备份，也不会随用户数据导出。</string>
+
+    <!-- Bar above the keys -->
+    <string name="voice_cancel">取消语音输入</string>
+    <string name="voice_bar_preparing">准备录音…</string>
+    <string name="voice_bar_listening">正在听，松开结束，上滑取消</string>
+    <string name="voice_bar_release_to_cancel">松开手指，取消输入</string>
+    <string name="voice_bar_recognizing">识别中…</string>
+    <string name="voice_bar_cancelled">已取消</string>
+    <string name="voice_bar_open_settings">%1$s，点这里设置</string>
+
+    <!-- Errors -->
+    <string name="voice_err_sensitive_field">密码框和隐私输入框不能使用语音输入</string>
+    <string name="voice_err_device_locked">解锁手机后才能使用语音输入</string>
+    <string name="voice_err_composing">先完成当前输入，再按住空格说话</string>
+    <string name="voice_err_not_enabled">语音输入未开启</string>
+    <string name="voice_err_invalid_endpoint">接口地址无效，需要 https 地址</string>
+    <string name="voice_err_missing_model">还没有填写模型</string>
+    <string name="voice_err_missing_api_key">还没有填写 API Key</string>
+    <string name="voice_err_invalid_api_key">API Key 含有无效字符</string>
+    <string name="voice_err_no_microphone_permission">没有麦克风权限</string>
+    <string name="voice_err_microphone_unavailable">无法使用麦克风，可能正被其他应用占用</string>
+    <string name="voice_err_too_short">说话时间太短</string>
+    <string name="voice_err_no_sound">没有录到声音，请检查麦克风</string>
+    <string name="voice_err_no_speech">没有识别到内容</string>
+    <string name="voice_err_network">无法连接识别服务，请检查网络和接口地址</string>
+    <string name="voice_err_timeout">识别超时，请重试</string>
+    <string name="voice_err_tls">无法建立安全连接</string>
+    <string name="voice_err_unauthorized">API Key 无效，或与接口地址不匹配</string>
+    <string name="voice_err_insufficient_balance">识别服务余额不足</string>
+    <string name="voice_err_forbidden">识别服务拒绝访问，可能是地区或 Key 受限</string>
+    <string name="voice_err_not_found">接口地址或模型不存在</string>
+    <string name="voice_err_too_large">录音太长，识别服务无法处理</string>
+    <string name="voice_err_rate_limited">请求太频繁或额度已用完，请稍后再试</string>
+    <string name="voice_err_content_filtered">内容被识别服务拦截</string>
+    <string name="voice_err_bad_request">识别服务不接受这个请求，请检查模型名称</string>
+    <string name="voice_err_server">识别服务出错，请稍后再试</string>
+    <string name="voice_err_bad_response">识别服务返回了无法识别的内容</string>
+</resources>

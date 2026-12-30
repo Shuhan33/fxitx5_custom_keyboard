@@ -58,6 +58,7 @@ import fcitx5.slei.learning.LearnedDataSavePolicy
 import fcitx5.slei.performance.SleiLifecycleBreadcrumbs
 import fcitx5.slei.performance.SleiPerformanceMetrics
 import fcitx5.slei.privacy.DeviceLockGate
+import fcitx5.slei.voice.CloudVoiceController
 import fcitx5.slei.stats.InputStatsManager
 import fcitx5.slei.stats.StatsPhrasePolicy
 import fcitx5.slei.suggestions.EmailSuggestion
@@ -135,6 +136,27 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var inputSessionGeneration = 0
     internal val inputSessionGenerationSnapshot: Int
         get() = inputSessionGeneration
+
+    /** Null until the user first holds the space key for voice input. */
+    internal var cloudVoiceOrNull: CloudVoiceController? = null
+        private set
+
+    internal val cloudVoice: CloudVoiceController
+        get() = cloudVoiceOrNull ?: CloudVoiceController(
+            service = this,
+            render = { inputView?.renderVoiceState(it) },
+            renderLevel = { inputView?.setVoiceLevel(it) },
+        ).also { cloudVoiceOrNull = it }
+
+    /** Stops recording and recognition without committing anything. */
+    internal fun interruptCloudVoice() {
+        cloudVoiceOrNull?.interrupt()
+    }
+
+    /** Passwords, and editors that ask keyboards not to learn from them. */
+    internal fun isVoiceBlockedByEditor(): Boolean = isSensitiveInputField()
+
+    internal fun hasActiveComposition(): Boolean = composing.isNotEmpty()
     private var pendingCandidatePagingMode: Int? = null
     private var appliedCandidatePagingMode: Int? = null
     private var candidatePagingModeJob: Job? = null
@@ -403,6 +425,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         val constructMs = SystemClock.elapsedRealtime() - constructStart
         SleiPerformanceMetrics.recordInputViewConstruct(constructMs, usedPrepared = prepared != null)
         val attachStart = SystemClock.elapsedRealtime()
+        // A held space key goes away with the old view, so its release would never arrive.
+        interruptCloudVoice()
         setInputView(newInputView)
         inputDeviceManager.setInputView(newInputView)
         inputView = newInputView
@@ -1443,6 +1467,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        interruptCloudVoice()
         SleiLifecycleBreadcrumbs.mark("onWindowHidden")
         scheduleLearnedDataSave()
         // Safe point to consume a deferred theme change: rebuilding InputView(s)
@@ -1951,6 +1976,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             "onStartInput restarting=$restarting uid=${currentInputBinding?.uid ?: -1}"
         )
         try {
+            // Also on restarts: web views reuse one editor for different input boxes.
+            interruptCloudVoice()
             val inputSessionGeneration = ++this.inputSessionGeneration
             selection.resetTo(attribute.initialSelStart, attribute.initialSelEnd)
             resetComposingState()
@@ -2354,6 +2381,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         if (VoiceInputProviderManager.isActive()) {
             VoiceInputProviderManager.stop(this)
         }
+        interruptCloudVoice()
         decorLocationUpdated = false
         inputView?.cancelOngoingKeyActions()
         // Commit a pending Japanese composition while the old input connection is still valid
@@ -2380,6 +2408,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         SleiLifecycleBreadcrumbs.mark("onFinishInput")
         MainService.stopSyncService(this)
         discardPreparedViews()
+        interruptCloudVoice()
         inputView?.cancelOngoingKeyActions()
         localComposer?.finishSession()
         learnEmailOnInputFinishIfAllowed()
@@ -2410,6 +2439,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         SleiLifecycleBreadcrumbs.mark("service onDestroy #$serviceOrdinal")
         SleiPerformanceMetrics.markServiceDestroy()
         MainService.stopSyncService(this)
+        interruptCloudVoice()
         inputView?.cancelOngoingKeyActions()
         InputStatsManager.flushBlocking()
         recreateInputViewPrefs.forEach {

@@ -196,6 +196,7 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
     }
 
     private val keyActionListener = KeyActionListener { it, source ->
+        commonKeyActionListener.interruptCloudVoiceOnTyping(it)
         // The Japanese keyboard's keys are handled by the Kotlin composer and never reach fcitx.
         if (currentKeyboardName == JapaneseKeyboard.Name && japaneseInput.onKeyAction(it)) {
             return@KeyActionListener
@@ -423,6 +424,8 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
     private fun consumeOneShotLayerIfNeeded(action: KeyAction) {
         if (oneShotLayerKey == null) return
         if (action is KeyAction.LayoutSwitchAction || action is KeyAction.LayerSwitchAction) return
+        // Changing the layout now would detach the space key while it is still held.
+        if (action is KeyAction.SpaceLongPressAction || action is KeyAction.VoiceInputHoldMove) return
         if (action is MacroAction && !action.hasExecutableStep()) return
         val hadAuxBarConfig = TextKeyboard.getAuxBarConfig() != null
         oneShotLayerKey = null

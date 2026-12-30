@@ -1245,6 +1245,10 @@ abstract class BaseKeyboard(
             if (def is SpaceKey || def is MiniSpaceKey) {
                 spaceKeys.add(this)
                 applySpaceSwipeBehavior(this, spaceSwipeBehavior.getValue())
+                onHoldMoveListener = { view, y ->
+                    onAction(KeyAction.VoiceInputHoldMove(-y / view.resources.displayMetrics.density))
+                }
+                onHoldCancelListener = { onAction(KeyAction.VoiceInputHoldEnd(aborted = true)) }
                 val gestureTracker = SpaceSwipeGestureTracker()
                 var gestureBehavior = spaceSwipeBehavior.getValue()
                 onGestureListener = OnGestureListener { view, event ->
@@ -1288,7 +1292,7 @@ abstract class BaseKeyboard(
                             }
                         }
                         GestureType.Up -> {
-                            onAction(KeyAction.VoiceInputHoldEnd)
+                            onAction(KeyAction.VoiceInputHoldEnd(aborted = event.cancelled))
                             when (gestureTracker.onUp(gestureBehavior, event.cancelled)) {
                                 SpaceSwipeOutcome.ToggleJapanese -> {
                                     onAction(KeyAction.JapaneseSpaceSwipeAction)

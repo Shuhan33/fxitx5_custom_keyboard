@@ -5,6 +5,8 @@
 
 package org.fcitx.fcitx5.android.input.keyboard
 import androidx.lifecycle.lifecycleScope
+import fcitx5.slei.privacy.DeviceLockGate
+import fcitx5.slei.voice.VoiceError
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -41,6 +43,7 @@ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.SpaceLongPressAction
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction.SymAction
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction.UnicodeAction
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction.VoiceInputHoldEnd
+import org.fcitx.fcitx5.android.input.keyboard.KeyAction.VoiceInputHoldMove
 import org.fcitx.fcitx5.android.input.picker.PickerWindow
 import org.fcitx.fcitx5.android.input.voice.VoiceInputProviderManager
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
@@ -120,6 +123,34 @@ class CommonKeyActionListener :
         }
     }
 
+    /** Typing during a voice session means the user moved on, so the session is dropped. */
+    internal fun interruptCloudVoiceOnTyping(action: KeyAction) {
+        when (action) {
+            is SpaceLongPressAction, is VoiceInputHoldEnd, is VoiceInputHoldMove -> {}
+            else -> service.interruptCloudVoice()
+        }
+    }
+
+    private fun startCloudVoice() {
+        val voice = service.cloudVoice
+        when {
+            service.isVoiceBlockedByEditor() -> voice.reject(VoiceError.SensitiveField)
+            DeviceLockGate.locked -> voice.reject(VoiceError.DeviceLocked)
+            // The composition stays exactly as it is: neither committed nor cleared.
+            !preeditState.isEmpty || service.hasActiveComposition() ->
+                voice.reject(VoiceError.Composing)
+            else -> {
+                if (!horizontalCandidate.dismissLocalSuggestions() &&
+                    horizontalCandidate.adapter.itemCount > 0
+                ) {
+                    // Only predictions are left here. They would be stale after the dictation.
+                    service.postFcitxJob { reset() }
+                }
+                voice.onHoldStarted()
+            }
+        }
+    }
+
     private fun switchToVoiceInput(): Boolean {
         val isPasswordField = service.currentInputEditorInfo?.let {
             CapabilityFlags.fromEditorInfo(it).has(CapabilityFlag.Password)
@@ -154,6 +185,7 @@ class CommonKeyActionListener :
 
     val listener by lazy {
         KeyActionListener { action, _ ->
+            interruptCloudVoiceOnTyping(action)
             when (action) {
                 is FcitxKeyAction -> service.postFcitxJob {
                     sendKey(action.act, action.states.states, action.code, action.up)
@@ -321,9 +353,12 @@ class CommonKeyActionListener :
                                 voiceHoldActive = started
                             }
                         }
+                        SpaceLongPressBehavior.CloudVoice -> startCloudVoice()
                     }
                 }
+                is VoiceInputHoldMove -> service.cloudVoiceOrNull?.onHoldMoved(action.aboveKeyDp)
                 is VoiceInputHoldEnd -> {
+                    service.cloudVoiceOrNull?.onHoldEnded(action.aborted)
                     if (voiceHoldActive) {
                         switchToVoiceInput()
                         voiceHoldActive = false
