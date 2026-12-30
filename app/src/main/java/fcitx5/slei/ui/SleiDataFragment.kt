@@ -193,7 +193,11 @@ class SleiDataFragment : PaddingPreferenceFragment() {
                 data.totalCharacters,
                 data.totalCommits,
                 data.dailyCharacters[today()] ?: 0L
-            )
+            ) + if (data.voiceCharacters > 0) {
+                "\n" + getString(R.string.voice_usage_overview_share, data.voiceCharacters)
+            } else {
+                ""
+            }
             topPhrasesPreference?.summary = data.phraseFrequency.entries
                 .sortedByDescending { it.value }
                 .take(10)

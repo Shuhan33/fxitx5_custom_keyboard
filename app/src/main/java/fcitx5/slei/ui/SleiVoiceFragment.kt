@@ -252,7 +252,12 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
             setHint(R.string.voice_base_url_hint)
             setText(settings.baseUrl)
         }
-        editDialog(R.string.voice_base_url, R.string.voice_base_url_help, input) {
+        val help = if (settings.format == VoiceApiFormat.DashScope) {
+            R.string.voice_base_url_help_dashscope
+        } else {
+            R.string.voice_base_url_help
+        }
+        editDialog(R.string.voice_base_url, help, input) {
             val typed = input.text.toString().trim()
             val url = if (typed.isEmpty()) {
                 settings.provider.defaultBaseUrl
@@ -441,6 +446,7 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
         get() = when (this) {
             VoiceApiFormat.Transcription -> R.string.voice_format_transcription
             VoiceApiFormat.ChatAudio -> R.string.voice_format_chat_audio
+            VoiceApiFormat.DashScope -> R.string.voice_format_dashscope
         }
 
     private val VoiceLanguage.labelRes: Int

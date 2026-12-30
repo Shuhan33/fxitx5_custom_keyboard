@@ -20,6 +20,7 @@
     <string name="voice_format">请求格式</string>
     <string name="voice_format_transcription">音频转写（/audio/transcriptions）</string>
     <string name="voice_format_chat_audio">对话音频（/chat/completions）</string>
+    <string name="voice_format_dashscope">DashScope（阿里云百炼）</string>
     <string name="voice_api_key">API Key</string>
     <string name="voice_api_key_set">已填写</string>
     <string name="voice_api_key_hint">粘贴 API Key</string>
@@ -29,6 +30,7 @@
     <string name="voice_base_url">接口地址</string>
     <string name="voice_base_url_hint">https://…/v1</string>
     <string name="voice_base_url_help">只支持 HTTPS。留空恢复默认地址。</string>
+    <string name="voice_base_url_help_dashscope">只支持 HTTPS，填到 /api/v1 为止。Key 和地址要属于同一个地区。</string>
     <string name="voice_model">模型</string>
     <string name="voice_model_hint">例如 whisper-1</string>
     <string name="voice_fetch_models">获取模型列表</string>
@@ -54,12 +56,13 @@
     <string name="voice_how_to_title">使用方法</string>
     <string name="voice_how_to">按住空格键说话，松开后识别并输入。上滑到按键上方再松开可取消。单次最长 60 秒。\n\n还有未选完的拼音时不会开始录音，拼音保持不变。识别过程中继续打字会取消这次识别。</string>
     <string name="voice_privacy_title">隐私</string>
-    <string name="voice_privacy">录音只在内存中，识别结束即丢弃。密码框、要求不学习的输入框和锁屏时不可用。API Key 只保存在本机，不进入系统备份，也不会随用户数据导出。</string>
+    <string name="voice_privacy">录音只在内存中，从不写入文件，识别结束即丢弃；服务商是否保留由其规则决定。密码框、要求不学习的输入框和锁屏时不可用。API Key 只保存在本机，不进入系统备份，也不会随用户数据导出。</string>
 
     <!-- Usage statistics -->
     <string name="voice_usage_title">语音识别统计</string>
     <string name="voice_usage_summary">调用 %1$d 次 · 录音 %2$.1f 分钟 · 平均延迟 %3$.2f 秒</string>
     <string name="voice_usage_summary_no_latency">调用 %1$d 次 · 录音 %2$.1f 分钟</string>
+    <string name="voice_usage_overview_share">其中语音输入 %1$d 字</string>
     <string name="voice_usage_empty">还没有调用记录</string>
     <string name="voice_usage_no_value">暂无数据</string>
     <string name="voice_usage_totals">总计</string>

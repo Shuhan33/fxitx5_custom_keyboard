@@ -34,6 +34,8 @@ data class InputStatsData(
     val formatVersion: Int = 4,
     val totalCharacters: Long = 0,
     val totalCommits: Long = 0,
+    // 语音输入的累计字数，已包含在 totalCharacters 中
+    val voiceCharacters: Long = 0,
     val phraseFrequency: Map<String, Long> = emptyMap(),
     val dailyCharacters: Map<String, Long> = emptyMap(),
     val weeklyPhraseFrequency: Map<String, Map<String, Long>> = emptyMap(),
@@ -54,6 +56,7 @@ data class InputStatsData(
 private class WorkingStats {
     var totalCharacters = 0L
     var totalCommits = 0L
+    var voiceCharacters = 0L
     val phraseFrequency = HashMap<String, Long>()
     val dailyCharacters = HashMap<String, Long>()
     val weeklyPhraseFrequency = HashMap<String, HashMap<String, Long>>()
@@ -67,6 +70,7 @@ private class WorkingStats {
         formatVersion = STATS_FORMAT_VERSION,
         totalCharacters = totalCharacters,
         totalCommits = totalCommits,
+        voiceCharacters = voiceCharacters,
         phraseFrequency = phraseFrequency.toMap(),
         dailyCharacters = dailyCharacters.toMap(),
         weeklyPhraseFrequency = weeklyPhraseFrequency.mapValues { (_, phrases) -> phrases.toMap() },
@@ -81,6 +85,7 @@ private class WorkingStats {
         fun from(data: InputStatsData): WorkingStats = WorkingStats().apply {
             totalCharacters = data.totalCharacters
             totalCommits = data.totalCommits
+            voiceCharacters = data.voiceCharacters
             phraseFrequency.putAll(data.phraseFrequency)
             dailyCharacters.putAll(data.dailyCharacters)
             data.weeklyPhraseFrequency.forEach { (week, phrases) ->
@@ -143,7 +148,13 @@ object InputStatsManager {
      * Count one commit. With [countOnly] (number, phone, email, URL, date or time field) the
      * characters, hour and app counters are still updated, but no phrase is stored.
      */
-    fun recordCommit(text: String, sensitive: Boolean, pkg: String? = null, countOnly: Boolean = false) {
+    fun recordCommit(
+        text: String,
+        sensitive: Boolean,
+        pkg: String? = null,
+        countOnly: Boolean = false,
+        voice: Boolean = false,
+    ) {
         if (
             !collectionEnabled || sensitive || text.isBlank() ||
             !::applicationContext.isInitialized
@@ -166,6 +177,7 @@ object InputStatsManager {
                 val w = working
                 w.totalCharacters += characterCount
                 w.totalCommits += 1L
+                if (voice) w.voiceCharacters += characterCount
                 w.updatedAt = System.currentTimeMillis()
                 addCount(w.dailyCharacters, today, characterCount)
                 addCount(w.hourlyByDay.getOrPut(today) { HashMap() }, hour, characterCount)
@@ -220,6 +232,7 @@ object InputStatsManager {
         w.hiddenPhrases.addAll(imported.hiddenPhrases)
         w.totalCharacters += imported.totalCharacters
         w.totalCommits += imported.totalCommits
+        w.voiceCharacters += imported.voiceCharacters
         addCounts(w.phraseFrequency, imported.phraseFrequency)
         w.phraseFrequency.keys.removeAll { it in w.hiddenPhrases }
         keepTop(w.phraseFrequency, MAX_PHRASES_TO_KEEP)
@@ -244,6 +257,7 @@ object InputStatsManager {
                 ClearMode.Counters -> {
                     w.totalCharacters = 0
                     w.totalCommits = 0
+                    w.voiceCharacters = 0
                     w.dailyCharacters.clear()
                     w.hourlyByDay.clear()
                     w.charactersByApp.clear()

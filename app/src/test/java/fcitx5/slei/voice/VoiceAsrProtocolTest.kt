@@ -199,6 +199,56 @@ class VoiceAsrProtocolTest {
     }
 
     @Test
+    fun dashScopeRequestMatchesTheDocumentedShape() {
+        fun body(language: VoiceLanguage) = VoiceAsrProtocol.buildRequest(
+            config(
+                VoiceProvider.Custom, baseUrl = "https://api.example.com/api/v1",
+                language = language, format = VoiceApiFormat.DashScope
+            ), wav, "unused"
+        ).also {
+            assertEquals(
+                "https://api.example.com/api/v1/services/aigc/multimodal-generation/generation", it.url
+            )
+            assertEquals(mapOf("Authorization" to "Bearer test-key"), it.headers)
+            assertEquals("application/json", it.contentType)
+        }.body.decodeToString()
+
+        val audio = "data:audio/wav;base64," + Base64.encode(wav)
+        val input = """"model":"some-model","input":{"messages":[{"role":"user","content":[{"audio":"$audio"}]}]}"""
+        assertEquals("{$input}", body(VoiceLanguage.Auto))
+        assertEquals(
+            "{$input,\"parameters\":{\"asr_options\":{\"language\":\"zh\"}}}",
+            body(VoiceLanguage.Chinese)
+        )
+        assertEquals(
+            "https://api.example.com/api/v1",
+            VoiceEndpoint.normalizeBaseUrl(
+                "https://api.example.com/api/v1/services/aigc/multimodal-generation/generation"
+            )
+        )
+    }
+
+    @Test
+    fun readsDashScopeReplies() {
+        fun parse(status: Int, body: String) =
+            VoiceAsrProtocol.parseResponse(VoiceApiFormat.DashScope, status, body, "test-key")
+        fun reply(content: String) =
+            """{"output":{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":$content}}]}}"""
+        assertEquals("你好，世界。", parse(200, reply("""[{"text":"你好，世界。"}]""")))
+        assertEquals("", parse(200, reply("[]")))
+        assertEquals(
+            VoiceError.BadResponse,
+            assertThrows(VoiceAsrException::class.java) { parse(200, "{}") }.error
+        )
+        // As returned by the service for a wrong key.
+        val failure = assertThrows(VoiceAsrException::class.java) {
+            parse(401, """{"code":"InvalidApiKey","message":"Invalid API-key provided.","request_id":"x"}""")
+        }
+        assertEquals(VoiceError.Unauthorized, failure.error)
+        assertEquals("HTTP 401: Invalid API-key provided.", failure.detail)
+    }
+
+    @Test
     fun listingModelsNeedsNoModelButNeedsAKey() {
         assertNull(config(model = "").connectionProblem())
         assertEquals(VoiceError.InvalidEndpoint, config(baseUrl = "").connectionProblem())

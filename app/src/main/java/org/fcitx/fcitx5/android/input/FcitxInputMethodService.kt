@@ -934,7 +934,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
     }
 
-    fun commitText(text: String, cursor: Int = -1) {
+    fun commitText(text: String, cursor: Int = -1, voice: Boolean = false) {
         val ic = currentInputConnection ?: return
         val safePkg = runCatching {
             currentInputBinding?.uid?.let { pkgNameCache.forUid(it) }
@@ -946,7 +946,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 sensitive = capabilityFlags.has(CapabilityFlag.Password) ||
                     capabilityFlags.has(CapabilityFlag.Sensitive),
                 pkg = safePkg,
-                countOnly = isStructuredInputField()
+                countOnly = isStructuredInputField(),
+                voice = voice
             )
         }
         val hadChineseComposition = isChineseInputMethodActive() && composing.isNotEmpty()

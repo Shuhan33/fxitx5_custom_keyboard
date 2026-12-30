@@ -12,7 +12,13 @@ enum class VoiceApiFormat(val id: String) {
     Transcription("transcription"),
 
     /** An `input_audio` part in a request to `{base}/chat/completions`. */
-    ChatAudio("chat_audio");
+    ChatAudio("chat_audio"),
+
+    /**
+     * Alibaba Cloud DashScope, the only protocol its US region offers for qwen3-asr-flash.
+     * https://www.alibabacloud.com/help/en/model-studio/qwen-asr-api-reference
+     */
+    DashScope("dashscope");
 
     companion object {
         fun fromId(id: String?): VoiceApiFormat =
@@ -93,7 +99,12 @@ class VoiceAsrConfig(
 }
 
 object VoiceEndpoint {
-    private val KNOWN_SUFFIXES = listOf("/chat/completions", "/audio/transcriptions", "/models")
+    private val KNOWN_SUFFIXES = listOf(
+        "/chat/completions",
+        "/audio/transcriptions",
+        VoiceAsrProtocol.DASHSCOPE_PATH,
+        "/models",
+    )
 
     /**
      * Returns the canonical base URL, or null when [input] is not a plain https URL. A pasted full

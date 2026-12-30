@@ -28,12 +28,15 @@ class VoiceHttpRequest(
 /** Builds recognition requests and reads the replies. No Android or network dependency. */
 object VoiceAsrProtocol {
 
+    const val DASHSCOPE_PATH = "/services/aigc/multimodal-generation/generation"
+
     fun buildRequest(
         config: VoiceAsrConfig,
         wav: ByteArray,
         boundary: String,
     ): VoiceHttpRequest = when (config.format) {
         VoiceApiFormat.ChatAudio -> buildChatAudioRequest(config, wav)
+        VoiceApiFormat.DashScope -> buildDashScopeRequest(config, wav)
         VoiceApiFormat.Transcription -> buildTranscriptionRequest(config, wav, boundary)
     }
 
@@ -56,7 +59,7 @@ object VoiceAsrProtocol {
                         addJsonObject {
                             put("type", "input_audio")
                             putJsonObject("input_audio") {
-                                put("data", "data:audio/wav;base64," + Base64.encode(wav))
+                                put("data", dataUri(wav))
                             }
                         }
                     }
@@ -78,6 +81,36 @@ object VoiceAsrProtocol {
             body = body.toString().encodeToByteArray(),
         )
     }
+
+    private fun buildDashScopeRequest(config: VoiceAsrConfig, wav: ByteArray): VoiceHttpRequest {
+        val body = buildJsonObject {
+            put("model", config.model)
+            putJsonObject("input") {
+                putJsonArray("messages") {
+                    addJsonObject {
+                        put("role", "user")
+                        putJsonArray("content") {
+                            addJsonObject { put("audio", dataUri(wav)) }
+                        }
+                    }
+                }
+            }
+            // The language must be left out for automatic detection.
+            config.language.code?.let { language ->
+                putJsonObject("parameters") {
+                    putJsonObject("asr_options") { put("language", language) }
+                }
+            }
+        }
+        return VoiceHttpRequest(
+            url = config.baseUrl + DASHSCOPE_PATH,
+            headers = authHeaders(config),
+            contentType = "application/json",
+            body = body.toString().encodeToByteArray(),
+        )
+    }
+
+    private fun dataUri(wav: ByteArray) = "data:audio/wav;base64," + Base64.encode(wav)
 
     private fun buildTranscriptionRequest(
         config: VoiceAsrConfig,
@@ -117,6 +150,9 @@ object VoiceAsrProtocol {
         val root = parseObject(body) ?: throw VoiceAsrException(VoiceError.BadResponse)
         return when (format) {
             VoiceApiFormat.ChatAudio -> parseChatCompletion(root)
+            VoiceApiFormat.DashScope -> parseChatCompletion(
+                root["output"] as? JsonObject ?: throw VoiceAsrException(VoiceError.BadResponse)
+            )
             VoiceApiFormat.Transcription ->
                 root["text"].stringOrNull() ?: throw VoiceAsrException(VoiceError.BadResponse)
         }.trim()
@@ -147,7 +183,13 @@ object VoiceAsrProtocol {
             ?: throw VoiceAsrException(VoiceError.BadResponse)
         val message = choice["message"] as? JsonObject
             ?: throw VoiceAsrException(VoiceError.BadResponse)
-        val text = message["content"].stringOrNull().orEmpty()
+        // OpenAI style replies hold a string, DashScope a list of parts such as {"text": "..."}.
+        val text = when (val content = message["content"]) {
+            is JsonArray -> content.joinToString("") {
+                (it as? JsonObject)?.get("text").stringOrNull().orEmpty()
+            }
+            else -> content.stringOrNull().orEmpty()
+        }
         if (text.isBlank() && choice["finish_reason"].stringOrNull() == "content_filter") {
             throw VoiceAsrException(VoiceError.ContentFiltered)
         }

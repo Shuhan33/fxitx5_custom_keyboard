@@ -226,7 +226,7 @@ class CloudVoiceController(
             showBriefly(VoiceBarState.Error(VoiceError.Composing), ERROR_VISIBLE_MS)
             return
         }
-        service.commitText(text)
+        service.commitText(text, voice = true)
     }
 
     private fun showActiveState() {
