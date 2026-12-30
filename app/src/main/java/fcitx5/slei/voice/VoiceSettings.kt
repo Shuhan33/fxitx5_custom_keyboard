@@ -43,12 +43,19 @@ class VoiceSettings private constructor(private val prefs: SharedPreferences) {
         get() = prefs.getString(providerKey(KEY_API_KEY), null).orEmpty()
         set(value) = prefs.edit().putString(providerKey(KEY_API_KEY), value).apply()
 
+    /** Only the custom service stores this; the others always use their own format. */
+    var format: VoiceApiFormat
+        get() = provider.fixedFormat
+            ?: VoiceApiFormat.fromId(prefs.getString(providerKey(KEY_FORMAT), null))
+        set(value) = prefs.edit().putString(providerKey(KEY_FORMAT), value.id).apply()
+
     fun config(): VoiceAsrConfig = VoiceAsrConfig(
         provider = provider,
         baseUrl = VoiceEndpoint.normalizeBaseUrl(baseUrl).orEmpty(),
         model = model.trim(),
         apiKey = apiKey,
         language = language,
+        format = format,
     )
 
     /** True when the user agreed to send audio to [host]. A new host needs a new confirmation. */
@@ -94,6 +101,7 @@ class VoiceSettings private constructor(private val prefs: SharedPreferences) {
         private const val KEY_LANGUAGE = "language"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_MODEL = "model"
+        private const val KEY_FORMAT = "format"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_CONSENT_HOST = "consent_host"
         private const val KEY_PREVIOUS_SPACE_BEHAVIOR = "previous_space_behavior"

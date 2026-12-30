@@ -26,10 +26,8 @@ jobs:
           - ubuntu-22.04
         abi:
           - arm64-v8a
-        build_type:
-          - standard
-          - plugins
-          - mainline
+        # Pushes only build the APK in use; a manual run also builds plugins and mainline.
+        build_type: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["standard","plugins","mainline"]' || '["standard"]') }}
     env:
       BUILD_ABI: ${{ matrix.abi }}
       SIGN_KEY_BASE64: ${{ secrets.SIGNING_KEY }}

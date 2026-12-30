@@ -6,16 +6,41 @@ package fcitx5.slei.voice
 
 import java.net.URI
 
-/** Speech recognition services the keyboard can call. [id] is persisted, do not rename. */
-enum class VoiceProvider(val id: String, val defaultBaseUrl: String, val defaultModel: String) {
+/** How audio is sent and text comes back. [id] is persisted, do not rename. */
+enum class VoiceApiFormat(val id: String) {
+    /** OpenAI style multipart upload to `{base}/audio/transcriptions`. */
+    Transcription("transcription"),
+
+    /** An `input_audio` part in a request to `{base}/chat/completions`. */
+    ChatAudio("chat_audio");
+
+    companion object {
+        fun fromId(id: String?): VoiceApiFormat =
+            entries.firstOrNull { it.id == id } ?: Transcription
+    }
+}
+
+/**
+ * Speech recognition services the keyboard can call. [id] is persisted, do not rename.
+ * [fixedFormat] is null when the user picks the format.
+ */
+enum class VoiceProvider(
+    val id: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String,
+    val fixedFormat: VoiceApiFormat?,
+) {
     /**
      * Xiaomi MiMo. Audio goes into a chat completion request as an `input_audio` part.
      * https://mimo.mi.com/docs/en-US/api/audio/Speech-Recognition-post
      */
-    MiMo("mimo", "https://api.xiaomimimo.com/v1", "mimo-v2.5-asr"),
+    MiMo("mimo", "https://api.xiaomimimo.com/v1", "mimo-v2.5-asr", VoiceApiFormat.ChatAudio),
 
     /** Any service with an OpenAI style `POST {base}/audio/transcriptions` endpoint. */
-    OpenAiCompatible("openai", "", "");
+    OpenAiCompatible("openai", "", "", VoiceApiFormat.Transcription),
+
+    /** Any other service: the user sets the address, request format, model and key. */
+    Custom("custom", "", "", null);
 
     companion object {
         fun fromId(id: String?): VoiceProvider = entries.firstOrNull { it.id == id } ?: MiMo
@@ -41,13 +66,21 @@ class VoiceAsrConfig(
     val model: String,
     val apiKey: String,
     val language: VoiceLanguage,
+    val format: VoiceApiFormat = provider.fixedFormat ?: VoiceApiFormat.Transcription,
 ) {
     val host: String get() = VoiceEndpoint.hostOf(baseUrl)
 
     /** The first problem that prevents a request, or null when the configuration is usable. */
     fun problem(): VoiceError? = when {
         baseUrl.isEmpty() -> VoiceError.InvalidEndpoint
+        // Reported before the key, but not needed to list the available models.
         model.isBlank() || model.any { it.isISOControl() } -> VoiceError.MissingModel
+        else -> connectionProblem()
+    }
+
+    /** Like [problem], but ignores the model, which is not known yet when listing models. */
+    fun connectionProblem(): VoiceError? = when {
+        baseUrl.isEmpty() -> VoiceError.InvalidEndpoint
         apiKey.isEmpty() -> VoiceError.MissingApiKey
         !isValidApiKey(apiKey) -> VoiceError.InvalidApiKey
         else -> null
@@ -60,7 +93,7 @@ class VoiceAsrConfig(
 }
 
 object VoiceEndpoint {
-    private val KNOWN_SUFFIXES = listOf("/chat/completions", "/audio/transcriptions")
+    private val KNOWN_SUFFIXES = listOf("/chat/completions", "/audio/transcriptions", "/models")
 
     /**
      * Returns the canonical base URL, or null when [input] is not a plain https URL. A pasted full

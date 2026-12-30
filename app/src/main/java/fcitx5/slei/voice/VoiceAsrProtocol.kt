@@ -32,12 +32,21 @@ object VoiceAsrProtocol {
         config: VoiceAsrConfig,
         wav: ByteArray,
         boundary: String,
-    ): VoiceHttpRequest = when (config.provider) {
-        VoiceProvider.MiMo -> buildMiMoRequest(config, wav)
-        VoiceProvider.OpenAiCompatible -> buildTranscriptionRequest(config, wav, boundary)
+    ): VoiceHttpRequest = when (config.format) {
+        VoiceApiFormat.ChatAudio -> buildChatAudioRequest(config, wav)
+        VoiceApiFormat.Transcription -> buildTranscriptionRequest(config, wav, boundary)
     }
 
-    private fun buildMiMoRequest(config: VoiceAsrConfig, wav: ByteArray): VoiceHttpRequest {
+    /** MiMo documents its own header; everyone else uses a bearer token. */
+    fun authHeaders(config: VoiceAsrConfig): Map<String, String> = when (config.provider) {
+        VoiceProvider.MiMo -> mapOf("api-key" to config.apiKey)
+        VoiceProvider.OpenAiCompatible,
+        VoiceProvider.Custom -> mapOf("Authorization" to "Bearer ${config.apiKey}")
+    }
+
+    fun modelsUrl(config: VoiceAsrConfig): String = config.baseUrl + "/models"
+
+    private fun buildChatAudioRequest(config: VoiceAsrConfig, wav: ByteArray): VoiceHttpRequest {
         val body = buildJsonObject {
             put("model", config.model)
             putJsonArray("messages") {
@@ -53,13 +62,18 @@ object VoiceAsrProtocol {
                     }
                 }
             }
-            putJsonObject("asr_options") {
-                put("language", config.language.code ?: "auto")
+            // Only MiMo documents "auto"; other services detect the language when it is left out.
+            val language = config.language.code
+                ?: "auto".takeIf { config.provider == VoiceProvider.MiMo }
+            if (language != null) {
+                putJsonObject("asr_options") {
+                    put("language", language)
+                }
             }
         }
         return VoiceHttpRequest(
             url = config.baseUrl + "/chat/completions",
-            headers = mapOf("api-key" to config.apiKey),
+            headers = authHeaders(config),
             contentType = "application/json",
             body = body.toString().encodeToByteArray(),
         )
@@ -86,7 +100,7 @@ object VoiceAsrProtocol {
         text("\r\n--$boundary--\r\n")
         return VoiceHttpRequest(
             url = config.baseUrl + "/audio/transcriptions",
-            headers = mapOf("Authorization" to "Bearer ${config.apiKey}"),
+            headers = authHeaders(config),
             contentType = "multipart/form-data; boundary=$boundary",
             body = out.toByteArray(),
         )
@@ -96,17 +110,37 @@ object VoiceAsrProtocol {
      * Returns the recognized text, which is empty when nothing was said.
      * Throws [VoiceAsrException] for HTTP errors and replies that are not a recognition result.
      */
-    fun parseResponse(provider: VoiceProvider, status: Int, body: String, apiKey: String): String {
+    fun parseResponse(format: VoiceApiFormat, status: Int, body: String, apiKey: String): String {
         if (status !in 200..299) {
             throw VoiceAsrException(errorForStatus(status), errorDetail(status, body, apiKey))
         }
         val root = parseObject(body) ?: throw VoiceAsrException(VoiceError.BadResponse)
-        return when (provider) {
-            VoiceProvider.MiMo -> parseChatCompletion(root)
-            VoiceProvider.OpenAiCompatible ->
+        return when (format) {
+            VoiceApiFormat.ChatAudio -> parseChatCompletion(root)
+            VoiceApiFormat.Transcription ->
                 root["text"].stringOrNull() ?: throw VoiceAsrException(VoiceError.BadResponse)
         }.trim()
     }
+
+    /**
+     * Returns the model ids of a `GET {base}/models` reply, likely speech models first.
+     * Throws [VoiceAsrException] for HTTP errors and replies that are not a model list.
+     */
+    fun parseModels(status: Int, body: String, apiKey: String): List<String> {
+        if (status !in 200..299) {
+            throw VoiceAsrException(errorForStatus(status), errorDetail(status, body, apiKey))
+        }
+        val data = parseObject(body)?.get("data") as? JsonArray
+            ?: throw VoiceAsrException(VoiceError.BadResponse)
+        return data
+            .mapNotNull { (it as? JsonObject)?.get("id").stringOrNull()?.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedWith(compareByDescending<String> { looksLikeSpeechModel(it) }.thenBy { it.lowercase() })
+    }
+
+    private fun looksLikeSpeechModel(id: String): Boolean =
+        SPEECH_MODEL_HINTS.any { id.contains(it, ignoreCase = true) }
 
     private fun parseChatCompletion(root: JsonObject): String {
         val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
@@ -156,6 +190,9 @@ object VoiceAsrProtocol {
 
     private fun JsonElement?.stringOrNull(): String? =
         (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+    private val SPEECH_MODEL_HINTS =
+        listOf("asr", "whisper", "transcribe", "speech-to-text", "stt", "sensevoice", "paraformer")
 
     private const val MAX_DETAIL_LENGTH = 160
 }

@@ -54,29 +54,50 @@ object VoiceAsrClient {
                 wav = VoiceAudio.wav(pcm),
                 boundary = "slei-" + UUID.randomUUID(),
             )
-            val request = try {
-                Request.Builder()
-                    .url(spec.url)
-                    .apply { spec.headers.forEach { (name, value) -> header(name, value) } }
-                    .post(spec.body.toRequestBody(spec.contentType.toMediaType()))
-                    .build()
-            } catch (e: IllegalArgumentException) {
-                // The original message can contain header values, so it is not kept.
-                throw VoiceAsrException(VoiceError.InvalidEndpoint)
+            val (status, body) = send(spec.url, spec.headers) {
+                post(spec.body.toRequestBody(spec.contentType.toMediaType()))
             }
-            val (status, body) = try {
-                execute(http.newCall(request))
-            } catch (e: IOException) {
-                throw VoiceAsrException(
-                    when (e) {
-                        is InterruptedIOException -> VoiceError.Timeout
-                        is SSLException -> VoiceError.Tls
-                        else -> VoiceError.Network
-                    }
-                )
-            }
-            VoiceAsrProtocol.parseResponse(config.provider, status, body, config.apiKey)
+            VoiceAsrProtocol.parseResponse(config.format, status, body, config.apiKey)
         }
+
+    /** Returns the models the service offers, possibly none. Throws [VoiceAsrException]. */
+    suspend fun listModels(config: VoiceAsrConfig): List<String> =
+        withContext(Dispatchers.IO) {
+            config.connectionProblem()?.let { throw VoiceAsrException(it) }
+            val (status, body) = send(
+                VoiceAsrProtocol.modelsUrl(config),
+                VoiceAsrProtocol.authHeaders(config),
+            ) { get() }
+            VoiceAsrProtocol.parseModels(status, body, config.apiKey)
+        }
+
+    private suspend fun send(
+        url: String,
+        headers: Map<String, String>,
+        method: Request.Builder.() -> Request.Builder,
+    ): Pair<Int, String> {
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .apply { headers.forEach { (name, value) -> header(name, value) } }
+                .method()
+                .build()
+        } catch (e: IllegalArgumentException) {
+            // The original message can contain header values, so it is not kept.
+            throw VoiceAsrException(VoiceError.InvalidEndpoint)
+        }
+        return try {
+            execute(http.newCall(request))
+        } catch (e: IOException) {
+            throw VoiceAsrException(
+                when (e) {
+                    is InterruptedIOException -> VoiceError.Timeout
+                    is SSLException -> VoiceError.Tls
+                    else -> VoiceError.Network
+                }
+            )
+        }
+    }
 
     private suspend fun execute(call: Call): Pair<Int, String> =
         suspendCancellableCoroutine { continuation ->

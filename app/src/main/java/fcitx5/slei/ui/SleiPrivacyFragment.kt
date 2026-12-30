@@ -28,6 +28,7 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import fcitx5.slei.stats.InputStatsManager
 import fcitx5.slei.suggestions.EmailSuggestionManager
+import fcitx5.slei.voice.VoiceUsageStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -264,7 +265,10 @@ class SleiPrivacyFragment : PaddingPreferenceFragment() {
         val ctx = context ?: return
         val scope = scopeOrNull() ?: return
         showDestructiveConfirm(ctx, title, message) {
-            runWrite(scope) { InputStatsManager.clear(mode) }
+            runWrite(scope) {
+                InputStatsManager.clear(mode)
+                if (mode == InputStatsManager.ClearMode.All) VoiceUsageStore.clear(ctx)
+            }
         }
     }
 

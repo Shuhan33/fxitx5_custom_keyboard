@@ -25,6 +25,7 @@ import androidx.preference.SwitchPreferenceCompat
 import fcitx5.slei.performance.SleiPerformanceMetrics
 import fcitx5.slei.stats.InputStatsManager
 import fcitx5.slei.suggestions.EmailSuggestionManager
+import fcitx5.slei.voice.VoiceUsageStore
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
@@ -43,6 +44,7 @@ import java.util.Locale
 class SleiDataFragment : PaddingPreferenceFragment() {
     private var overviewPreference: Preference? = null
     private var topPhrasesPreference: Preference? = null
+    private var voiceUsagePreference: Preference? = null
     private var directoryPreference: Preference? = null
 
     private val prefs by lazy {
@@ -112,6 +114,13 @@ class SleiDataFragment : PaddingPreferenceFragment() {
                 addPreference(R.string.slei_weekly_report, R.string.slei_weekly_report_summary) {
                     navigateWithAnim(SettingsRoute.SleiWeeklyReport)
                 }
+                voiceUsagePreference = Preference(context).apply {
+                    title = getString(R.string.voice_usage_title)
+                    setOnPreferenceClickListener {
+                        navigateWithAnim(SettingsRoute.SleiVoiceUsage)
+                        true
+                    }
+                }.also { addPreference(it) }
                 addPreference(R.string.slei_stats_export) { exportStats() }
                 addPreference(R.string.slei_stats_import) {
                     importLauncher.launch(arrayOf("application/json", "text/json", "text/plain"))
@@ -190,6 +199,15 @@ class SleiDataFragment : PaddingPreferenceFragment() {
                 .take(10)
                 .joinToString("\n") { "${it.key}  ·  ${it.value}" }
                 .ifBlank { getString(R.string.slei_stats_empty) }
+            val voice = VoiceUsageStore.snapshot(requireContext())
+            val latency = voice.averageLatencyMs
+            voiceUsagePreference?.summary = when {
+                voice.calls == 0L -> getString(R.string.voice_usage_empty)
+                latency == null -> getString(R.string.voice_usage_summary_no_latency, voice.calls, voice.audioMs / 60_000.0)
+                else -> getString(
+                    R.string.voice_usage_summary, voice.calls, voice.audioMs / 60_000.0, latency / 1000.0
+                )
+            }
         }
     }
 
@@ -246,6 +264,7 @@ class SleiDataFragment : PaddingPreferenceFragment() {
                 }
                 lifecycleScope.launch {
                     InputStatsManager.clear(mode)
+                    if (mode == InputStatsManager.ClearMode.All) VoiceUsageStore.clear(requireContext())
                     refreshStats()
                 }
             }

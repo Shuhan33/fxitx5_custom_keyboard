@@ -24,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
 import androidx.preference.PreferenceGroup
 import androidx.preference.SwitchPreferenceCompat
+import fcitx5.slei.voice.VoiceApiFormat
 import fcitx5.slei.voice.VoiceAsrClient
 import fcitx5.slei.voice.VoiceAsrConfig
 import fcitx5.slei.voice.VoiceAsrException
@@ -47,8 +48,10 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
     private var enabledSwitch: SwitchPreferenceCompat? = null
     private var microphoneRow: Preference? = null
     private var providerRow: Preference? = null
+    private var formatRow: Preference? = null
     private var baseUrlRow: Preference? = null
     private var modelRow: Preference? = null
+    private var fetchModelsRow: Preference? = null
     private var apiKeyRow: Preference? = null
     private var languageRow: Preference? = null
     private var testRow: Preference? = null
@@ -100,9 +103,11 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
             }
             addCategory(R.string.voice_category_service) {
                 providerRow = row(ctx, R.string.voice_provider) { chooseProvider(settings) }
-                apiKeyRow = row(ctx, R.string.voice_api_key) { editApiKey(settings) }
                 baseUrlRow = row(ctx, R.string.voice_base_url) { editBaseUrl(settings) }
+                formatRow = row(ctx, R.string.voice_format) { chooseFormat(settings) }
+                apiKeyRow = row(ctx, R.string.voice_api_key) { editApiKey(settings) }
                 modelRow = row(ctx, R.string.voice_model) { editModel(settings) }
+                fetchModelsRow = row(ctx, R.string.voice_fetch_models) { fetchModels(settings) }
                 languageRow = row(ctx, R.string.voice_language) { chooseLanguage(settings) }
                 testRow = row(ctx, R.string.voice_test) { testConnection(settings.config()) }
             }
@@ -154,6 +159,11 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
         )
         baseUrlRow?.summary = settings.baseUrl.ifEmpty { ctx.getString(R.string.voice_not_set) }
         modelRow?.summary = settings.model.ifEmpty { ctx.getString(R.string.voice_not_set) }
+        formatRow?.isVisible = provider.fixedFormat == null
+        formatRow?.setSummary(settings.format.labelRes)
+        if (fetchModelsRow?.isEnabled == true) {
+            fetchModelsRow?.setSummary(R.string.voice_fetch_models_summary)
+        }
         languageRow?.setSummary(settings.language.labelRes)
         if (testRow?.isEnabled == true) testRow?.setSummary(R.string.voice_test_summary)
     }
@@ -187,6 +197,13 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
         }
     }
 
+    private fun chooseFormat(settings: VoiceSettings) {
+        val items = VoiceApiFormat.entries
+        choose(R.string.voice_format, items.map { it.labelRes }, items.indexOf(settings.format)) {
+            settings.format = items[it]
+        }
+    }
+
     private fun chooseLanguage(settings: VoiceSettings) {
         val items = VoiceLanguage.entries
         choose(R.string.voice_language, items.map { it.labelRes }, items.indexOf(settings.language)) {
@@ -199,10 +216,17 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
         labels: List<Int>,
         checked: Int,
         onChosen: (Int) -> Unit,
+    ) = chooseText(title, labels.map { getString(it) }, checked, onChosen)
+
+    private fun chooseText(
+        @StringRes title: Int,
+        labels: List<String>,
+        checked: Int,
+        onChosen: (Int) -> Unit,
     ) {
         AlertDialog.Builder(requireContext())
             .setTitle(title)
-            .setSingleChoiceItems(labels.map { getString(it) }.toTypedArray(), checked) { dialog, which ->
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
                 onChosen(which)
                 refresh()
                 dialog.dismiss()
@@ -251,7 +275,7 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
         }
         val help = when (settings.provider) {
             VoiceProvider.MiMo -> R.string.voice_api_key_help_mimo
-            VoiceProvider.OpenAiCompatible -> null
+            VoiceProvider.OpenAiCompatible, VoiceProvider.Custom -> null
         }
         val builder = editDialog(R.string.voice_api_key, help, input) {
             val key = input.text.toString().trim()
@@ -311,6 +335,48 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
             .setNegativeButton(android.R.string.cancel, null)
     }
 
+    /** Lists the service's models so the name does not have to be typed. */
+    private fun fetchModels(settings: VoiceSettings) {
+        val config = settings.config()
+        config.connectionProblem()?.let {
+            toast(it.messageRes)
+            return
+        }
+        val row = fetchModelsRow ?: return
+        row.isEnabled = false
+        row.setSummary(R.string.voice_fetch_models_running)
+        lifecycleScope.launch {
+            var failure: String? = null
+            val models = try {
+                VoiceAsrClient.listModels(config)
+            } catch (e: VoiceAsrException) {
+                failure = listOfNotNull(
+                    getString(R.string.voice_fetch_models_failed),
+                    getString(e.error.messageRes),
+                    e.detail,
+                ).joinToString("\n\n")
+                emptyList()
+            }
+            row.isEnabled = true
+            refresh()
+            val ctx = context ?: return@launch
+            // The list belongs to the service it was requested from.
+            val current = settings.config()
+            if (current.provider != config.provider || current.baseUrl != config.baseUrl) return@launch
+            if (models.isEmpty()) {
+                AlertDialog.Builder(ctx)
+                    .setTitle(R.string.voice_fetch_models)
+                    .setMessage(failure ?: getString(R.string.voice_fetch_models_empty))
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+                return@launch
+            }
+            chooseText(R.string.voice_fetch_models_choose, models, models.indexOf(settings.model)) {
+                settings.model = models[it]
+            }
+        }
+    }
+
     /** Sends one second of silence, never microphone audio. */
     private fun testConnection(config: VoiceAsrConfig) {
         config.problem()?.let {
@@ -356,6 +422,13 @@ class SleiVoiceFragment : PaddingPreferenceFragment() {
         get() = when (this) {
             VoiceProvider.MiMo -> R.string.voice_provider_mimo
             VoiceProvider.OpenAiCompatible -> R.string.voice_provider_openai
+            VoiceProvider.Custom -> R.string.voice_provider_custom
+        }
+
+    private val VoiceApiFormat.labelRes: Int
+        get() = when (this) {
+            VoiceApiFormat.Transcription -> R.string.voice_format_transcription
+            VoiceApiFormat.ChatAudio -> R.string.voice_format_chat_audio
         }
 
     private val VoiceLanguage.labelRes: Int

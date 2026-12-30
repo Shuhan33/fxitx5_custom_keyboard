@@ -112,6 +112,13 @@ android {
         }
     }
 
+    packaging {
+        resources {
+            // slei: phonetic tables from commons-codec; commons-compress does not use them.
+            excludes += "/org/apache/commons/codec/language/**"
+        }
+    }
+
     buildFeatures {
         viewBinding = true
         resValues = true
@@ -134,6 +141,9 @@ android {
     androidResources {
         @Suppress("UnstableApiUsage")
         generateLocaleConfig = true
+        // slei: the UI is always zh-CN (see FcitxApplication), so other translations are never shown.
+        @Suppress("UnstableApiUsage")
+        localeFilters += "zh-rCN"
     }
 }
 
@@ -276,7 +286,14 @@ fcitxComponent {
         "usr/share/fcitx5/table/wbpy.main.dict",
         "usr/share/fcitx5/table/wbx.main.dict",
         "usr/share/fcitx5/table/zrm.main.dict"
-    )
+    ) + listOf(
+        // slei: the engine always runs with zh_CN (see Locales.kt)
+        "ca", "da", "de", "es", "fr", "he", "ja", "ka", "ko", "ru", "vi", "zh_TW"
+    ).flatMap { locale ->
+        listOf("fcitx5", "fcitx5-android", "fcitx5-chinese-addons", "fcitx5-lua").map {
+            "usr/share/locale/$locale/LC_MESSAGES/$it.mo"
+        }
+    }
     installPrebuiltAssets = true
 }
 
@@ -338,7 +355,6 @@ dependencies {
     implementation(libs.zxing.embedded)
     implementation(libs.xz)
     implementation("org.apache.commons:commons-compress:1.27.1")
-    implementation(libs.pictureselector)
     implementation(libs.androidsvg)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)

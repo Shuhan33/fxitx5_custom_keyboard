@@ -996,7 +996,7 @@
     <string name="slei_privacy_clear_all_stats_summary">删除全部输入统计数据</string>
     <string name="slei_privacy_confirm_clear_phrases">将清空常用词句排行和周报中的词句，并取消所有已隐藏的词句。字数统计保留。此操作无法撤销。</string>
     <string name="slei_privacy_confirm_clear_counters">将清零累计字数、提交次数，以及每日、时段和应用统计。词句排行保留。此操作无法撤销。</string>
-    <string name="slei_privacy_confirm_clear_all_stats">将删除全部输入统计数据，包括字数、词句排行、周报和应用统计。此操作无法撤销。</string>
+    <string name="slei_privacy_confirm_clear_all_stats">将删除全部输入统计数据，包括字数、词句排行、周报、应用统计和语音识别统计。此操作无法撤销。</string>
     <string name="slei_privacy_email_category">邮箱学习</string>
     <string name="slei_learned_emails_managed_in_privacy">在“隐私与数据”中查看和删除</string>
     <string name="slei_privacy_clipboard_category">剪贴板历史</string>

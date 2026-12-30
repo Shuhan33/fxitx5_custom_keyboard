@@ -19,6 +19,7 @@ import fcitx5.slei.ui.SleiDataFragment
 import fcitx5.slei.ui.SleiPrivacyFragment
 import fcitx5.slei.ui.SleiPerformanceFragment
 import fcitx5.slei.ui.SleiVoiceFragment
+import fcitx5.slei.ui.SleiVoiceUsageFragment
 import fcitx5.slei.ui.SleiWeeklyReportFragment
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.RawConfig
@@ -113,6 +114,9 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data object SleiVoice : SettingsRoute()
+
+    @Serializable
+    data object SleiVoiceUsage : SettingsRoute()
 
     @Serializable
     data object Developer : SettingsRoute()
@@ -285,6 +289,9 @@ sealed class SettingsRoute : Parcelable {
             }
             fragment<SleiVoiceFragment, SleiVoice> {
                 label = ctx.getString(R.string.voice_title)
+            }
+            fragment<SleiVoiceUsageFragment, SleiVoiceUsage> {
+                label = ctx.getString(R.string.voice_usage_title)
             }
             fragment<DeveloperFragment, Developer> {
                 label = ctx.getString(R.string.developer)

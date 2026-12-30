@@ -27,7 +27,8 @@ class VoiceAsrProtocolTest {
         model: String = "some-model",
         apiKey: String = "test-key",
         language: VoiceLanguage = VoiceLanguage.Auto,
-    ) = VoiceAsrConfig(provider, baseUrl, model, apiKey, language)
+        format: VoiceApiFormat = provider.fixedFormat ?: VoiceApiFormat.Transcription,
+    ) = VoiceAsrConfig(provider, baseUrl, model, apiKey, language, format)
 
     @Test
     fun miMoRequestMatchesTheDocumentedShape() {
@@ -184,6 +185,54 @@ class VoiceAsrProtocolTest {
     }
 
     @Test
+    fun customServiceUsesTheChosenFormatWithABearerToken() {
+        val upload = VoiceAsrProtocol.buildRequest(config(VoiceProvider.Custom), wav, "BOUND")
+        assertEquals("https://api.example.com/v1/audio/transcriptions", upload.url)
+        assertEquals(mapOf("Authorization" to "Bearer test-key"), upload.headers)
+
+        val chat = VoiceAsrProtocol.buildRequest(
+            config(VoiceProvider.Custom, format = VoiceApiFormat.ChatAudio), wav, "BOUND"
+        )
+        assertEquals("https://api.example.com/v1/chat/completions", chat.url)
+        assertEquals(mapOf("Authorization" to "Bearer test-key"), chat.headers)
+        assertFalse(chat.body.decodeToString().contains("asr_options"))
+    }
+
+    @Test
+    fun listingModelsNeedsNoModelButNeedsAKey() {
+        assertNull(config(model = "").connectionProblem())
+        assertEquals(VoiceError.InvalidEndpoint, config(baseUrl = "").connectionProblem())
+        assertEquals(VoiceError.MissingApiKey, config(apiKey = "").connectionProblem())
+        assertEquals("https://api.example.com/v1/models", VoiceAsrProtocol.modelsUrl(config()))
+        assertEquals(
+            "https://api.example.com/v1",
+            VoiceEndpoint.normalizeBaseUrl("https://api.example.com/v1/models")
+        )
+    }
+
+    @Test
+    fun listsSpeechModelsFirstWithoutDuplicates() {
+        val body = """{"object":"list","data":[{"id":"gpt-b"},{"id":"whisper-1"},{"id":"Gpt-a"},
+            {"id":"whisper-1"},{"id":"x-ASR"},{"id":""},{"name":"no-id"},5]}"""
+        assertEquals(
+            listOf("whisper-1", "x-ASR", "Gpt-a", "gpt-b"),
+            VoiceAsrProtocol.parseModels(200, body, "test-key")
+        )
+        assertEquals(emptyList<String>(), VoiceAsrProtocol.parseModels(200, """{"data":[]}""", "k"))
+    }
+
+    @Test
+    fun modelListErrorsAreReported() {
+        fun failure(status: Int, body: String) = assertThrows(VoiceAsrException::class.java) {
+            VoiceAsrProtocol.parseModels(status, body, "test-key")
+        }
+        assertEquals(VoiceError.NotFound, failure(404, "").error)
+        assertEquals(VoiceError.BadResponse, failure(200, "<html>").error)
+        assertEquals(VoiceError.BadResponse, failure(200, "{}").error)
+        assertEquals("HTTP 401: bad ***", failure(401, """{"error":"bad test-key"}""").detail)
+    }
+
+    @Test
     fun providerDefaultsAreUsable() {
         val miMo = VoiceProvider.MiMo
         assertEquals(miMo.defaultBaseUrl, VoiceEndpoint.normalizeBaseUrl(miMo.defaultBaseUrl))
@@ -191,7 +240,7 @@ class VoiceAsrProtocolTest {
     }
 
     private fun parse(provider: VoiceProvider, status: Int, body: String) =
-        VoiceAsrProtocol.parseResponse(provider, status, body, "test-key")
+        VoiceAsrProtocol.parseResponse(provider.fixedFormat!!, status, body, "test-key")
 
     private fun failure(provider: VoiceProvider, status: Int, body: String): VoiceAsrException =
         assertThrows(VoiceAsrException::class.java) { parse(provider, status, body) }

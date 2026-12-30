@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -125,7 +126,40 @@ class CloudVoiceController(
         val config = withContext(Dispatchers.IO) { loadConfig() }
         val pcm = record(session, stop)
         VoiceAudio.problem(pcm)?.let { throw VoiceAsrException(it) }
-        return VoiceAsrClient.recognize(config, pcm)
+        return recognize(config, pcm)
+    }
+
+    /** Sends the recording and notes how long it took. The usage record holds no audio or text. */
+    private suspend fun recognize(config: VoiceAsrConfig, pcm: ByteArray): String {
+        val sentAt = System.currentTimeMillis()
+        val start = SystemClock.elapsedRealtime()
+        var outcome = VoiceError.BadResponse.name
+        var characters = 0
+        try {
+            val text = VoiceAsrClient.recognize(config, pcm)
+            characters = text.codePointCount(0, text.length)
+            outcome = VoiceCall.SUCCEEDED
+            return text
+        } catch (e: CancellationException) {
+            outcome = VoiceCall.CANCELLED
+            throw e
+        } catch (e: VoiceAsrException) {
+            outcome = e.error.name
+            throw e
+        } finally {
+            VoiceUsageStore.record(
+                service,
+                VoiceCall(
+                    time = sentAt,
+                    provider = config.provider.id,
+                    model = config.model,
+                    audioMs = pcm.size * 1000L / VoiceAudio.BYTES_PER_SECOND,
+                    latencyMs = SystemClock.elapsedRealtime() - start,
+                    characters = characters,
+                    outcome = outcome,
+                )
+            )
+        }
     }
 
     private fun loadConfig(): VoiceAsrConfig {

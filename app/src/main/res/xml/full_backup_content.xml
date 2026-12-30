@@ -14,6 +14,10 @@
     <exclude domain="file" path="slei/input_stats.json.tmp" />
     <exclude domain="file" path="slei/input_stats.json.bak" />
     <exclude domain="file" path="slei/input_stats.json.corrupt" />
+    <exclude domain="file" path="slei/voice_usage.json" />
+    <exclude domain="file" path="slei/voice_usage.json.tmp" />
+    <exclude domain="file" path="slei/voice_usage.json.bak" />
+    <exclude domain="file" path="slei/voice_usage.json.corrupt" />
     <exclude domain="sharedpref" path="slei_learned_emails.xml" />
     <exclude domain="sharedpref" path="clipboard_sync_private.xml" />
     <exclude domain="sharedpref" path="slei_voice_private.xml" />
