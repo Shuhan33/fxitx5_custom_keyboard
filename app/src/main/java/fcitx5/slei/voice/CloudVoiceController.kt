@@ -123,10 +123,18 @@ class CloudVoiceController(
     }
 
     private suspend fun runSession(session: Int, stop: CompletableDeferred<Unit>): String {
-        val config = withContext(Dispatchers.IO) { loadConfig() }
+        val services = withContext(Dispatchers.IO) { loadServices() }
         val pcm = record(session, stop)
         VoiceAudio.problem(pcm)?.let { throw VoiceAsrException(it) }
-        val text = recognize(config, pcm)
+        val text = VoiceFailover.firstReply(
+            services = services,
+            onError = { (id, _), error ->
+                if (VoiceFailover.blamesService(error)) {
+                    withContext(Dispatchers.IO) { VoiceSettings.open(service)?.recordFailure(id) }
+                }
+            },
+            call = { (_, config) -> recognize(config, pcm) },
+        )
         val dropFullStop = withContext(Dispatchers.IO) {
             VoiceSettings.open(service)?.dropTrailingFullStop == true
         }
@@ -166,15 +174,24 @@ class CloudVoiceController(
         }
     }
 
-    private fun loadConfig(): VoiceAsrConfig {
+    /** The APIs to try, by entry id and in calling order. Never empty. */
+    private fun loadServices(): List<Pair<String, VoiceAsrConfig>> {
         val settings = VoiceSettings.open(service) ?: throw VoiceAsrException(VoiceError.DeviceLocked)
-        val config = settings.config()
-        config.problem()?.let { throw VoiceAsrException(it) }
-        if (!settings.hasConsentFor(config.host)) throw VoiceAsrException(VoiceError.NotEnabled)
+        val all = settings.services.map { it.id to it.config(settings.language) }
+        val complete = all.filter { (_, config) -> config.problem() == null }
+        if (complete.isEmpty()) {
+            throw VoiceAsrException(
+                all.firstNotNullOfOrNull { (_, config) -> config.problem() } ?: VoiceError.MissingApiKey
+            )
+        }
+        val allowed = complete.filter { (_, config) -> settings.hasConsentFor(config.host) }
+        if (allowed.isEmpty()) throw VoiceAsrException(VoiceError.NotEnabled)
+        val usable = allowed.filter { (id, _) -> settings.pauseOf(id) == VoicePause.None }
+        if (usable.isEmpty()) throw VoiceAsrException(VoiceError.AllPaused)
         if (!VoiceInputAudioCapture.hasPermission(service)) {
             throw VoiceAsrException(VoiceError.NoMicrophonePermission)
         }
-        return config
+        return usable
     }
 
     private suspend fun record(session: Int, stop: CompletableDeferred<Unit>): ByteArray {

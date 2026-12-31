@@ -133,6 +133,7 @@ val VoiceError.messageRes: Int
         VoiceError.DeviceLocked -> R.string.voice_err_device_locked
         VoiceError.Composing -> R.string.voice_err_composing
         VoiceError.NotEnabled -> R.string.voice_err_not_enabled
+        VoiceError.AllPaused -> R.string.voice_err_all_paused
         VoiceError.InvalidEndpoint -> R.string.voice_err_invalid_endpoint
         VoiceError.MissingModel -> R.string.voice_err_missing_model
         VoiceError.MissingApiKey -> R.string.voice_err_missing_api_key

@@ -10,6 +10,7 @@ enum class VoiceError {
     DeviceLocked,
     Composing,
     NotEnabled,
+    AllPaused,
     InvalidEndpoint,
     MissingModel,
     MissingApiKey,
@@ -36,7 +37,7 @@ enum class VoiceError {
     /** Problems the user can fix on the voice settings page. */
     val fixableInSettings: Boolean
         get() = when (this) {
-            NotEnabled, InvalidEndpoint, MissingModel, MissingApiKey, InvalidApiKey,
+            NotEnabled, AllPaused, InvalidEndpoint, MissingModel, MissingApiKey, InvalidApiKey,
             NoMicrophonePermission, Unauthorized, NotFound -> true
             else -> false
         }

@@ -19,6 +19,7 @@ import fcitx5.slei.ui.SleiDataFragment
 import fcitx5.slei.ui.SleiPrivacyFragment
 import fcitx5.slei.ui.SleiPerformanceFragment
 import fcitx5.slei.ui.SleiVoiceFragment
+import fcitx5.slei.ui.SleiVoiceServiceFragment
 import fcitx5.slei.ui.SleiVoiceUsageFragment
 import fcitx5.slei.ui.SleiWeeklyReportFragment
 import org.fcitx.fcitx5.android.R
@@ -114,6 +115,10 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data object SleiVoice : SettingsRoute()
+
+    /** One API of the voice input page. */
+    @Serializable
+    data class SleiVoiceService(val id: String) : SettingsRoute()
 
     @Serializable
     data object SleiVoiceUsage : SettingsRoute()
@@ -289,6 +294,9 @@ sealed class SettingsRoute : Parcelable {
             }
             fragment<SleiVoiceFragment, SleiVoice> {
                 label = ctx.getString(R.string.voice_title)
+            }
+            fragment<SleiVoiceServiceFragment, SleiVoiceService> {
+                label = ctx.getString(R.string.voice_service_title)
             }
             fragment<SleiVoiceUsageFragment, SleiVoiceUsage> {
                 label = ctx.getString(R.string.voice_usage_title)
