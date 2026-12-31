@@ -92,7 +92,7 @@ class TextKeyboardLayoutEditorActivity : AppCompatActivity() {
     private val toolbar by lazy {
         Toolbar(this).apply {
             backgroundColor = styledColor(android.R.attr.colorPrimary)
-            elevation = dp(4f)
+            elevation = 0f
             setSubtitleTextAppearance(context, android.R.style.TextAppearance_Small)
             setSubtitleTextColor(styledColor(android.R.attr.textColorSecondary))
         }

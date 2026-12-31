@@ -38,7 +38,7 @@ class UpdateMirrorListActivity : AppCompatActivity() {
         setContentView(R.layout.activity_update_mirror_list)
         toolbar = findViewById(R.id.toolbar)
         toolbar.backgroundColor = styledColor(android.R.attr.colorPrimary)
-        toolbar.elevation = dp(4f)
+        toolbar.elevation = 0f
         addButton = findViewById(R.id.addMirrorRuleButton)
         recycler = findViewById(R.id.mirrorRecycler)
         setSupportActionBar(toolbar)

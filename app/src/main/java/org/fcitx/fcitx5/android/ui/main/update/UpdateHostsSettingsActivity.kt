@@ -38,7 +38,7 @@ class UpdateHostsSettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_update_hosts)
         toolbar = findViewById(R.id.toolbar)
         toolbar.backgroundColor = styledColor(android.R.attr.colorPrimary)
-        toolbar.elevation = dp(4f)
+        toolbar.elevation = 0f
         sourceInput = findViewById(R.id.hostsSourceInput)
         enableSwitch = findViewById(R.id.hostsEnableSwitch)
         updateButton = findViewById(R.id.hostsUpdateButton)

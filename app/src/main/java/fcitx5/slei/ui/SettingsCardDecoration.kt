@@ -15,6 +15,7 @@ import android.graphics.RectF
 import android.view.View
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
+import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceGroup
 import androidx.preference.PreferenceGroupAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -102,6 +103,17 @@ class SettingsCardDecoration(context: Context) : RecyclerView.ItemDecoration() {
     }
 
     companion object {
+        /** For preference pages that do not extend PaddingPreferenceFragment. */
+        fun install(fragment: PreferenceFragmentCompat) {
+            val list = fragment.listView
+            val margin = list.context.dp(16)
+            list.setPadding(margin, 0, margin, margin)
+            list.clipToPadding = false
+            list.addItemDecoration(SettingsCardDecoration(list.context))
+            fragment.setDivider(null)
+            fragment.preferenceScreen?.let(::alignTitles)
+        }
+
         /** Lines up titles: space for an icon is only kept in groups that have icons. */
         fun alignTitles(group: PreferenceGroup) {
             val children = (0 until group.preferenceCount).map(group::getPreference)

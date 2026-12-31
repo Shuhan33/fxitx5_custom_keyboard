@@ -157,7 +157,7 @@ class CropImageActivity : AppCompatActivity() {
     private fun setupRootView() {
         toolbar = view(::Toolbar) {
             backgroundColor = styledColor(android.R.attr.colorPrimary)
-            elevation = dp(4f)
+            elevation = 0f
             navigationIcon = DrawerArrowDrawable(context).apply { progress = 1f }
             setupToolbarMenu(menu)
         }

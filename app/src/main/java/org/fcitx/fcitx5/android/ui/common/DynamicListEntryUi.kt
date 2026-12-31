@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.ui.common
 
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
 import org.fcitx.fcitx5.android.R
@@ -68,8 +69,14 @@ class DynamicListEntryUi(override val ctx: Context) : Ui {
     }
 
     override val root: View = constraintLayout {
-        layoutParams = ViewGroup.LayoutParams(matchParent, wrapContent)
-        backgroundColor = styledColor(android.R.attr.colorBackground)
+        // slei: one card per row, lined up with the cards of the other settings pages.
+        layoutParams = ViewGroup.MarginLayoutParams(matchParent, wrapContent).apply {
+            setMargins(dp(16), dp(2), dp(16), dp(2))
+        }
+        background = GradientDrawable().apply {
+            setColor(ctx.getColor(R.color.apple_card))
+            cornerRadius = dp(16).toFloat()
+        }
         minHeight = styledDimenPxSize(android.R.attr.listPreferredItemHeightSmall)
 
         val paddingStart = styledDimenPxSize(android.R.attr.listPreferredItemPaddingStart)
@@ -85,14 +92,14 @@ class DynamicListEntryUi(override val ctx: Context) : Ui {
             width = dp(30)
             height = matchConstraints
             centerVertically()
-            after(handleImage, paddingStart)
+            after(handleImage, dp(8))
         })
 
         add(checkBox, lParams {
             width = dp(30)
             height = matchConstraints
             centerVertically()
-            after(multiselectCheckBox, paddingStart)
+            after(multiselectCheckBox, dp(8))
         })
 
         add(nameText, lParams {

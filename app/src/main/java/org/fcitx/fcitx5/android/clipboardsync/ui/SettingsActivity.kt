@@ -205,6 +205,11 @@ class SettingsActivity : AppCompatActivity() {
             "test_push"
         )
 
+        override fun onViewCreated(view: android.view.View, savedInstanceState: Bundle?) {
+            super.onViewCreated(view, savedInstanceState)
+            fcitx5.slei.ui.SettingsCardDecoration.install(this)
+        }
+
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             val prefs = preferenceManager.sharedPreferences ?: return
             migrateSyncIntervalPreferenceType(prefs)
@@ -1007,6 +1012,11 @@ class SettingsActivity : AppCompatActivity() {
             SyncFilterPrefs.PREF_FILTER_MIN_TEXT_CHARS,
             SyncFilterPrefs.PREF_FILTER_MAX_TEXT_CHARS
         )
+
+        override fun onViewCreated(view: android.view.View, savedInstanceState: Bundle?) {
+            super.onViewCreated(view, savedInstanceState)
+            fcitx5.slei.ui.SettingsCardDecoration.install(this)
+        }
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             setPreferencesFromResource(R.xml.preferences_sync_filter, rootKey)

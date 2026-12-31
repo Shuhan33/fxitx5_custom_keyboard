@@ -40,7 +40,7 @@ class UpdateMirrorEditActivity : AppCompatActivity() {
         setContentView(R.layout.activity_update_mirror_edit)
         toolbar = findViewById(R.id.toolbar)
         toolbar.backgroundColor = styledColor(android.R.attr.colorPrimary)
-        toolbar.elevation = dp(4f)
+        toolbar.elevation = 0f
         nameInput = findViewById(R.id.mirrorNameInput)
         patternInput = findViewById(R.id.mirrorPatternInput)
         replacementInput = findViewById(R.id.mirrorReplacementInput)

@@ -125,7 +125,7 @@ class ThemeColorEditorActivity : AppCompatActivity() {
 
         toolbar = Toolbar(this).apply {
             backgroundColor = styledColor(android.R.attr.colorPrimary)
-            elevation = dp(4f)
+            elevation = 0f
             title = getString(currentInput.titleRes)
         }
         root.addView(

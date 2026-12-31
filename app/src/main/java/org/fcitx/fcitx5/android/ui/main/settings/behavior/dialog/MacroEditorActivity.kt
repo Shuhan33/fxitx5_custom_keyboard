@@ -60,7 +60,7 @@ class MacroEditorActivity : AppCompatActivity() {
     private val toolbar by lazy {
         Toolbar(this).apply {
             backgroundColor = styledColor(android.R.attr.colorPrimary)
-            elevation = dp(4f)
+            elevation = 0f
         }
     }
 

@@ -131,7 +131,7 @@ class UpdateCheckActivity : AppCompatActivity() {
         setContentView(R.layout.activity_update_check)
         toolbar = findViewById(R.id.toolbar)
         toolbar.backgroundColor = styledColor(android.R.attr.colorPrimary)
-        toolbar.elevation = dp(4f)
+        toolbar.elevation = 0f
         mirrorsGroup = findViewById(R.id.mirrorChipGroup)
         latestVersionText = findViewById(R.id.latestVersionText)
         assetsView = findViewById(R.id.assetsRecycler)

@@ -129,7 +129,7 @@ class CustomThemeActivity : AppCompatActivity() {
     private val toolbar by lazy {
         view(::Toolbar) {
             backgroundColor = styledColor(android.R.attr.colorPrimary)
-            elevation = dp(4f)
+            elevation = 0f
         }
     }
 

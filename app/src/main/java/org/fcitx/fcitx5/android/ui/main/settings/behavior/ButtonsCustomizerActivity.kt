@@ -81,7 +81,7 @@ class ButtonsCustomizerActivity : AppCompatActivity() {
         Toolbar(this).apply {
             backgroundColor = styledColor(android.R.attr.colorPrimary)
             setTitleTextColor(styledColor(android.R.attr.textColorPrimary))
-            elevation = dp(4f)
+            elevation = 0f
         }
     }
 
