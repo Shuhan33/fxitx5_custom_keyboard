@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.ui.main.settings.behavior
 import android.content.Intent
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
+import fcitx5.slei.ui.section
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.clipboardsync.ui.ClipboardSyncSettingsActivity
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
@@ -28,5 +29,17 @@ class ClipboardSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance
                 }
             }
         )
+        screen.section(
+            R.string.settings_section_history,
+            "clipboard_enable", "clipboard_limit_local", "clipboard_limit_remote", "clipboard_limit_media"
+        )
+        screen.section(
+            R.string.settings_section_suggestion, "clipboard_suggestion", "clipboard_item_timeout"
+        )
+        screen.section(
+            R.string.settings_section_sensitive,
+            "clipboard_mask_sensitive", "clipboard_sensitive_auto_delete"
+        )
+        screen.section(R.string.settings_section_sync, "clipboard_sync_settings_entry")
     }
 }

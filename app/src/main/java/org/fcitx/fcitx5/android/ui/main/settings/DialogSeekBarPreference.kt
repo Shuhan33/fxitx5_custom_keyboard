@@ -7,26 +7,13 @@ package org.fcitx.fcitx5.android.ui.main.settings
 import android.content.Context
 import android.content.res.TypedArray
 import android.util.AttributeSet
-import androidx.appcompat.app.AlertDialog
 import androidx.preference.DialogPreference
+import androidx.preference.PreferenceViewHolder
+import fcitx5.slei.ui.SettingsSlider
 import org.fcitx.fcitx5.android.R
-import org.fcitx.fcitx5.android.utils.setOnChangeListener
-import splitties.dimensions.dp
-import splitties.resources.resolveThemeAttribute
-import splitties.views.dsl.core.add
-import splitties.views.dsl.core.horizontalMargin
-import splitties.views.dsl.core.lParams
-import splitties.views.dsl.core.matchParent
-import splitties.views.dsl.core.seekBar
-import splitties.views.dsl.core.textView
-import splitties.views.dsl.core.verticalLayout
-import splitties.views.dsl.core.verticalMargin
-import splitties.views.gravityHorizontalCenter
-import splitties.views.textAppearance
 
 /**
- * Custom preference which represents a seek bar which shows the current value in the summary. The
- * value can be changed by clicking on the preference, which brings up a dialog which a seek bar.
+ * Custom preference with a seek bar and its current value inside the row.
  * This implementation also allows for a min / max step value, while being backwards compatible.
  *
  * @property min The minimum value of the seek bar. Must not be greater or equal than [max].
@@ -51,6 +38,8 @@ class DialogSeekBarPreference @JvmOverloads constructor(
     var defaultLabel: String? = null
 
     init {
+        layoutResource = R.layout.preference_slider
+        isSelectable = false
         context.theme.obtainStyledAttributes(attrs, R.styleable.DialogSeekBarPreference, 0, 0).run {
             try {
                 min = getInteger(R.styleable.DialogSeekBarPreference_min, 0)
@@ -85,55 +74,26 @@ class DialogSeekBarPreference @JvmOverloads constructor(
         value = getPersistedInt(defaultValue as? Int ?: default)
     }
 
-    override fun onClick() {
-        showSeekBarDialog()
-    }
+    override fun onClick() = Unit
 
-    /**
-     * Shows the seek bar dialog.
-     */
-    private fun showSeekBarDialog() {
-        val textView = context.textView {
-            text = textForValue(value)
-            textAppearance = context.resolveThemeAttribute(android.R.attr.textAppearanceListItem)
-        }
-        val seekBar = context.seekBar {
-            max = progressForValue(this@DialogSeekBarPreference.max)
-            progress = progressForValue(value)
-            setOnChangeListener {
-                textView.text = textForValue(valueForProgress(it))
-            }
-        }
-        val dialogContent = context.verticalLayout {
-            gravity = gravityHorizontalCenter
-            if (dialogMessage != null) {
-                val messageText = textView { text = dialogMessage }
-                add(messageText, lParams {
-                    verticalMargin = dp(8)
-                    horizontalMargin = dp(24)
-                })
-            }
-            add(textView, lParams {
-                verticalMargin = dp(24)
-            })
-            add(seekBar, lParams {
-                width = matchParent
-                horizontalMargin = dp(10)
-                bottomMargin = dp(10)
-            })
-        }
-        AlertDialog.Builder(context)
-            .setTitle(this@DialogSeekBarPreference.dialogTitle)
-            .setView(dialogContent)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val value = valueForProgress(seekBar.progress)
-                setValue(value)
-            }
-            .setNeutralButton(R.string.default_) { _, _ ->
-                setValue(default)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+    override fun onBindViewHolder(holder: PreferenceViewHolder) {
+        SettingsSlider.prepare(holder, 1)
+        super.onBindViewHolder(holder)
+        SettingsSlider.bind(
+            holder,
+            enabled = isEnabled,
+            isDefault = value == default,
+            onReset = { setValue(default) },
+            bars = listOf(
+                SettingsSlider.Bar(
+                    label = "",
+                    maxProgress = progressForValue(max),
+                    progress = progressForValue(value),
+                    textFor = { textForValue(valueForProgress(it)) },
+                    onCommit = { setValue(valueForProgress(it)) },
+                )
+            ),
+        )
     }
 
     private fun setValue(value: Int) {

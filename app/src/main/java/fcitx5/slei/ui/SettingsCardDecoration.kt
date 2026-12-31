@@ -4,6 +4,7 @@
  */
 package fcitx5.slei.ui
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -37,6 +38,34 @@ class SettingsCardDecoration(context: Context) : RecyclerView.ItemDecoration() {
     private val path = Path()
     private val radii = FloatArray(8)
 
+    private val flashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.settings_icon_container)
+    }
+    private var flashed: Preference? = null
+    private var animator: ValueAnimator? = null
+
+    /** Marks the row a search result pointed to, then lets it fade back to a normal card. */
+    fun flash(list: RecyclerView, preference: Preference) {
+        stop()
+        flashed = preference
+        flashPaint.alpha = 255
+        animator = ValueAnimator.ofInt(255, 0).apply {
+            startDelay = 900
+            duration = 900
+            addUpdateListener {
+                flashPaint.alpha = it.animatedValue as Int
+                list.invalidate()
+            }
+            start()
+        }
+    }
+
+    fun stop() {
+        animator?.cancel()
+        animator = null
+        flashed = null
+    }
+
     override fun getItemOffsets(
         outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State
     ) {
@@ -62,6 +91,7 @@ class SettingsCardDecoration(context: Context) : RecyclerView.ItemDecoration() {
             path.rewind()
             path.addRoundRect(rect, radii, Path.Direction.CW)
             canvas.drawPath(path, paint)
+            if (flashed != null && adapter.getItem(position) === flashed) canvas.drawPath(path, flashPaint)
         }
     }
 

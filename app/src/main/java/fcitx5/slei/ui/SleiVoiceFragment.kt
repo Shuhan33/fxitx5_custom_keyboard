@@ -68,6 +68,8 @@ class SleiVoiceFragment : SleiVoicePreferenceFragment() {
         refresh()
     }
 
+    override val hasTryField get() = true
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         val ctx = requireContext()
         preferenceScreen = preferenceManager.createPreferenceScreen(ctx)

@@ -21,40 +21,37 @@ class KeyboardSettingsFragment : PaddingPreferenceFragment() {
         preferenceScreen = preferenceManager.createPreferenceScreen(requireContext()).apply {
             addPreference(
                 R.string.keyboard_category_layout,
-                R.string.keyboard_category_layout_summary
+                R.string.settings_layout_summary,
+                R.drawable.ic_baseline_tune_24
             ) {
                 navigateWithAnim(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_LAYOUT))
             }
-            addPreference(R.string.keyboard_category_behavior) {
+            addPreference(R.string.settings_behavior, R.string.settings_behavior_summary, R.drawable.ic_baseline_keyboard_24) {
                 navigateWithAnim(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_BEHAVIOR))
             }
-            addPreference(R.string.keyboard_category_feedback) {
+            addPreference(R.string.settings_feedback, R.string.settings_feedback_summary, R.drawable.ic_baseline_vibration_24) {
                 navigateWithAnim(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_FEEDBACK))
             }
-            addPreference(R.string.keyboard_category_toolbar) {
+            addPreference(R.string.keyboard_category_toolbar, R.string.settings_toolbar_summary, R.drawable.ic_baseline_list_alt_24) {
                 navigateWithAnim(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_TOOLBAR))
             }
-            val p = Preference(context).apply {
-                key = "editors_category"
-                isSingleLineTitle = false
-                isIconSpaceReserved = false
-                setTitle(R.string.keyboard_category_editors)
-                setOnPreferenceClickListener {
-                    navigateWithAnim(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_EDITORS))
-                    true
-                }
+            addPreference(
+                R.string.settings_editors,
+                R.string.settings_editors_summary,
+                R.drawable.ic_baseline_edit_24
+            ) {
+                navigateWithAnim(SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_EDITORS))
             }
-            editorsPref = p
-            addPreference(p)
+            editorsPref = getPreference(preferenceCount - 1)
         }
     }
 
     override fun onResume() {
         super.onResume()
         val session = ImeWebEditorBridgeServer.currentSession()
-        val pref = editorsPref ?: findPreference<Preference>("editors_category")
+        val pref = editorsPref
         pref?.summary = if (session != null) {
             getString(R.string.web_editor_bridge_running_indicator)
-        } else null
+        } else getString(R.string.settings_editors_summary)
     }
 }

@@ -18,6 +18,7 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
 import kotlinx.coroutines.launch
+import fcitx5.slei.ui.SettingsHighlight
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import splitties.dimensions.dp
@@ -85,6 +86,11 @@ class ThemeFragment : Fragment() {
             )
         }.attach()
 
+        // A search result can point to an option on the second tab.
+        if (SettingsHighlight.pendingKey in ThemeManager.prefs.managedPreferences.keys) {
+            viewPager.setCurrentItem(1, false)
+        }
+
         val previewWrapper = constraintLayout {
             add(preview, lParams(wrapContent, wrapContent) {
                 topOfParent(dp(-52))
@@ -96,7 +102,6 @@ class ThemeFragment : Fragment() {
                 bottomOfParent()
             })
             backgroundColor = styledColor(android.R.attr.colorPrimary)
-            elevation = dp(4f)
         }
 
         constraintLayout {

@@ -32,6 +32,33 @@
         <item name="android:windowBackground">@drawable/settings_dialog_background</item>
     </style>
 
+    <style name="SettingsHomeTitle" parent="TextAppearance.AppCompat.Widget.ActionBar.Title">
+        <item name="android:textSize">28sp</item>
+        <item name="android:textColor">@color/apple_label</item>
+    </style>
+
+    <style name="SettingsPageTitle" parent="TextAppearance.AppCompat.Widget.ActionBar.Title">
+        <item name="android:textSize">20sp</item>
+        <item name="android:textColor">@color/apple_label</item>
+    </style>
+
+    <style name="SettingsBottomSheet" parent="ThemeOverlay.MaterialComponents.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/SettingsBottomSheetContent</item>
+    </style>
+
+    <style name="SettingsBottomSheetContent" parent="Widget.MaterialComponents.BottomSheet.Modal">
+        <item name="backgroundTint">@color/apple_card</item>
+        <item name="shapeAppearanceOverlay">@style/SettingsBottomSheetShape</item>
+    </style>
+
+    <style name="SettingsBottomSheetShape" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">28dp</item>
+        <item name="cornerSizeTopRight">28dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
     <style name="SettingsSwitch" parent="Widget.AppCompat.CompoundButton.Switch">
         <item name="android:thumb">@drawable/settings_switch_thumb</item>
         <item name="track">@drawable/settings_switch_track</item>

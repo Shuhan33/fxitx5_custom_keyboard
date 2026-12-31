@@ -10,6 +10,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.activityViewModels
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
+import fcitx5.slei.ui.section
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceFragment
@@ -29,6 +30,8 @@ class KeyboardGroupFragment : ManagedPreferenceFragment(AppPrefs.getInstance().k
 
     private val group: Int get() = arguments?.getInt("group", -1) ?: -1
     private val viewModel: MainViewModel by activityViewModels()
+
+    override val hasTryField get() = group != GROUP_EDITORS
 
     private var calibrationPreference: Preference? = null
     private var textLayoutFileSelectPreference: Preference? = null
@@ -120,6 +123,62 @@ class KeyboardGroupFragment : ManagedPreferenceFragment(AppPrefs.getInstance().k
             addTool(screen, "tool_edit_buttons",
                 R.string.edit_buttons, R.string.edit_buttons_summary
             ) { startActivity(Intent(requireContext(), ButtonsCustomizerActivity::class.java)) }
+        }
+        addSections(screen)
+    }
+
+    private fun addSections(screen: PreferenceScreen) {
+        when (group) {
+            GROUP_LAYOUT -> {
+                screen.section(
+                    R.string.settings_section_size,
+                    "keyboard_height_percent", "keyboard_side_padding", "keyboard_bottom_padding"
+                )
+                screen.section(
+                    R.string.settings_section_split,
+                    "split_keyboard_enabled", CALIBRATION_PREF_KEY, "split_keyboard_use_landscape_layout"
+                )
+            }
+            GROUP_BEHAVIOR -> {
+                screen.section(
+                    R.string.settings_section_keys,
+                    "keyboard_long_press_delay", "swipe_symbol_behavior", "popup_on_key_press",
+                    "keep_keyboard_letters_uppercase", "expand_keypress_area",
+                    "reset_keyboard_on_focus_change"
+                )
+                screen.section(
+                    R.string.settings_section_space,
+                    "space_long_press_behavior", "space_swipe_behavior", "space_key_label_mode"
+                )
+                screen.section(
+                    R.string.settings_section_language, "show_lang_switch_key", "lang_switch_key_behavior"
+                )
+            }
+            GROUP_FEEDBACK -> {
+                screen.section(
+                    R.string.settings_section_vibration,
+                    "haptic_on_keypress", "button_vibration_press_milliseconds",
+                    "button_vibration_press_amplitude", "haptic_on_keyup", "haptic_on_repeat"
+                )
+                screen.section(
+                    R.string.settings_section_sound, "sound_on_keypress", "button_sound_volume"
+                )
+            }
+            GROUP_TOOLBAR -> {
+                screen.section(
+                    R.string.settings_section_toolbar,
+                    "tool_edit_buttons", "expand_toolbar_by_default", "toolbar_manually_toggled",
+                    "toolbar_num_row_on_password", "inline_suggestions"
+                )
+                screen.section(
+                    R.string.settings_section_candidates,
+                    "horizontal_candidate_style", "expanded_candidate_style",
+                    "expanded_candidate_grid_span_count_portrait"
+                )
+                screen.section(
+                    R.string.settings_section_voice, "show_voice_input_button", "preferred_voice_input"
+                )
+            }
         }
     }
 
@@ -310,16 +369,16 @@ class KeyboardGroupFragment : ManagedPreferenceFragment(AppPrefs.getInstance().k
         val KEYS_BY_GROUP: Map<Int, Set<String>> = mapOf(
             GROUP_LAYOUT to setOf(
                 "keyboard_height_percent", "keyboard_side_padding",
-                "keyboard_bottom_padding", "expand_keypress_area",
+                "keyboard_bottom_padding",
                 "split_keyboard_enabled", "split_keyboard_use_landscape_layout",
             ),
             GROUP_BEHAVIOR to setOf(
-                "popup_on_key_press", "keyboard_long_press_delay",
+                "popup_on_key_press", "keyboard_long_press_delay", "expand_keypress_area",
                 "swipe_symbol_behavior", "keep_keyboard_letters_uppercase",
                 "reset_keyboard_on_focus_change",
                 "space_long_press_behavior", "space_key_label_mode",
                 "space_swipe_behavior", "show_lang_switch_key",
-                "lang_switch_key_behavior", "english_spell_candidates",
+                "lang_switch_key_behavior",
             ),
             GROUP_FEEDBACK to setOf(
                 "haptic_on_keypress", "haptic_on_keyup", "haptic_on_repeat",
@@ -338,10 +397,10 @@ class KeyboardGroupFragment : ManagedPreferenceFragment(AppPrefs.getInstance().k
 
         fun groupTitleRes(group: Int): Int = when (group) {
             GROUP_LAYOUT -> R.string.keyboard_category_layout
-            GROUP_BEHAVIOR -> R.string.keyboard_category_behavior
-            GROUP_FEEDBACK -> R.string.keyboard_category_feedback
+            GROUP_BEHAVIOR -> R.string.settings_behavior
+            GROUP_FEEDBACK -> R.string.settings_feedback
             GROUP_TOOLBAR -> R.string.keyboard_category_toolbar
-            GROUP_EDITORS -> R.string.keyboard_category_editors
+            GROUP_EDITORS -> R.string.settings_editors
             else -> throw IllegalArgumentException("Unknown group: $group")
         }
     }

@@ -8,13 +8,14 @@ package org.fcitx.fcitx5.android.utils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.RecyclerView
+import splitties.dimensions.dp
 import splitties.views.bottomPadding
 
 fun RecyclerView.applyNavBarInsetsBottomPadding() {
     clipToPadding = false
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, windowInsets ->
-        windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars()).also {
-            bottomPadding = it.bottom
+        windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime()).also {
+            bottomPadding = it.bottom + dp(16)
         }
         windowInsets
     }

@@ -4,48 +4,27 @@
  */
 package org.fcitx.fcitx5.android.ui.main.settings.behavior
 
-import android.os.Build
 import android.os.Bundle
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
-import androidx.fragment.app.activityViewModels
-import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import android.content.Intent
+import fcitx5.slei.ui.section
 import org.fcitx.fcitx5.android.R
-import org.fcitx.fcitx5.android.daemon.FcitxDaemon
-import org.fcitx.fcitx5.android.data.CacheManager
-import org.fcitx.fcitx5.android.data.UserDataManager
+import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
+import org.fcitx.fcitx5.android.ui.main.settings.icon.IconThemeListActivity
+import org.fcitx.fcitx5.android.utils.addCategory
+import org.fcitx.fcitx5.android.utils.navigateWithAnim
+import org.fcitx.fcitx5.android.utils.setup
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceFragment
-import org.fcitx.fcitx5.android.ui.common.withLoadingDialog
-import org.fcitx.fcitx5.android.ui.main.MainViewModel
-import org.fcitx.fcitx5.android.utils.AppUtil
 import org.fcitx.fcitx5.android.utils.addPreference
-import org.fcitx.fcitx5.android.utils.buildDocumentsProviderIntent
-import org.fcitx.fcitx5.android.utils.buildPrimaryStorageIntent
-import org.fcitx.fcitx5.android.utils.formatDateTime
-import org.fcitx.fcitx5.android.utils.importErrorDialog
-import org.fcitx.fcitx5.android.utils.iso8601UTCDateTime
-import org.fcitx.fcitx5.android.utils.queryFileName
-import org.fcitx.fcitx5.android.utils.toast
 
 class AdvancedSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().advanced) {
 
-    private val viewModel: MainViewModel by activityViewModels()
+    // Shown on the page for words and phrases.
+    override fun includePreferenceUiKey(key: String) =
+        key != AppPrefs.getInstance().advanced.userHistoryWeightPercent.key
 
-    private var exportTimestamp = System.currentTimeMillis()
-
-    private var exportOptions = UserDataManager.ExportOptions()
-
-    private lateinit var exportLauncher: ActivityResultLauncher<String>
-
-    private lateinit var importLauncher: ActivityResultLauncher<String>
     private var allowedPrefixesPreference: Preference? = null
 
     private fun allowedPrefixesSummaryText(): String {
@@ -56,72 +35,11 @@ class AdvancedSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        importLauncher =
-            registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-                if (uri == null) return@registerForActivityResult
-                val ctx = requireContext()
-                val cr = ctx.contentResolver
-                lifecycleScope.withLoadingDialog(ctx) {
-                    val name = cr.queryFileName(uri) ?: return@withLoadingDialog
-                    if (!name.endsWith(".zip")) {
-                        ctx.importErrorDialog(R.string.exception_user_data_filename, name)
-                        return@withLoadingDialog
-                    }
-                    try {
-                        // stop fcitx before overwriting files
-                        FcitxDaemon.stopFcitx()
-                        val metadata = withContext(Dispatchers.IO) {
-                            val inputStream = cr.openInputStream(uri)!!
-                            UserDataManager.import(inputStream).getOrThrow()
-                        }
-                        AppUtil.showRestartNotification(ctx)
-                        val exportTime = formatDateTime(metadata.exportTime)
-                        ctx.toast(getString(R.string.user_data_imported, exportTime))
-                        // delay exit to ensure Notification and Toast has been created
-                        lifecycleScope.launch {
-                            delay(400L)
-                            AppUtil.exit()
-                        }
-                    } catch (e: Exception) {
-                        // restart fcitx in case importing failed
-                        FcitxDaemon.startFcitx()
-                        ctx.importErrorDialog(e)
-                    }
-                }
-            }
-        exportLauncher =
-            registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-                if (uri == null) return@registerForActivityResult
-                val ctx = requireContext()
-                lifecycleScope.withLoadingDialog(ctx) {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            val outputStream = ctx.contentResolver.openOutputStream(uri)!!
-                            UserDataManager.export(outputStream, exportTimestamp, exportOptions).getOrThrow()
-                        }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                        ctx.toast(e)
-                    }
-                }
-            }
-
         childFragmentManager.setFragmentResultListener(
             PrefixListDialogFragment.REQUEST_KEY,
             this
         ) { _, _ ->
             allowedPrefixesPreference?.summary = allowedPrefixesSummaryText()
-        }
-    }
-
-    private fun startExport(options: UserDataManager.ExportOptions) {
-        lifecycleScope.withLoadingDialog(requireContext()) {
-            viewModel.fcitx.runOnReady {
-                save()
-            }
-            exportOptions = options
-            exportTimestamp = System.currentTimeMillis()
-            exportLauncher.launch("fcitx5-android_${iso8601UTCDateTime(exportTimestamp)}.zip")
         }
     }
 
@@ -140,63 +58,49 @@ class AdvancedSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance(
             summary = allowedPrefixesSummaryText()
         }
 
-        screen.addPreference(
-            R.string.browse_user_data_dir,
-            onClick = {
-                try {
-                    ctx.startActivity(buildDocumentsProviderIntent())
-                } catch (e: Exception) {
-                    ctx.toast(e)
-                }
-            },
-            onLongClick = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ({
-                try {
-                    ctx.startActivity(buildPrimaryStorageIntent())
-                } catch (e: Exception) {
-                    ctx.toast(e)
-                }
-            }) else null
-        )
-        screen.addPreference(R.string.export_user_data) {
-            val labels = arrayOf(
-                getString(R.string.export_include_clipboard),
-                getString(R.string.export_include_emails),
-                getString(R.string.export_include_sync_credentials)
+        fun page(
+            title: Int, summary: Int, route: SettingsRoute
+        ) = Preference(ctx).apply {
+            setup(ctx.getString(title), ctx.getString(summary)) { navigateWithAnim(route) }
+        }
+        screen.addCategory(R.string.settings_section_engine) {
+            addPreference(page(R.string.global_options, R.string.settings_global_summary, SettingsRoute.GlobalConfig))
+            addPreference(page(R.string.addons, R.string.settings_addons_summary, SettingsRoute.AddonList))
+            addPreference(R.string.plugins) { navigateWithAnim(SettingsRoute.Plugin) }
+        }
+        screen.addCategory(R.string.settings_section_customize) {
+            addPreference(
+                page(
+                    R.string.settings_editors, R.string.settings_editors_summary,
+                    SettingsRoute.KeyboardGroup(KeyboardGroupFragment.GROUP_EDITORS)
+                )
             )
-            val checked = BooleanArray(labels.size)
-            AlertDialog.Builder(ctx)
-                .setTitle(R.string.export_include_title)
-                .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                    checked[which] = isChecked
-                }
-                .setPositiveButton(R.string.export_user_data) { _, _ ->
-                    startExport(
-                        UserDataManager.ExportOptions(
-                            clipboard = checked[0],
-                            learnedEmails = checked[1],
-                            syncCredentials = checked[2]
-                        )
-                    )
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
-        }
-        screen.addPreference(R.string.clear_cache) {
-            lifecycleScope.launch {
-                CacheManager.clearTransientCaches()
-                ctx.toast(R.string.clear_cache_done)
+            addPreference(R.string.icon_theme) {
+                startActivity(Intent(ctx, IconThemeListActivity::class.java))
             }
+            addPreference(
+                page(
+                    R.string.settings_candidates_window, R.string.settings_candidates_window_summary,
+                    SettingsRoute.CandidatesWindow
+                )
+            )
         }
-        screen.addPreference(R.string.import_user_data) {
-            AlertDialog.Builder(ctx)
-                .setIconAttribute(android.R.attr.alertDialogIcon)
-                .setTitle(R.string.import_user_data)
-                .setMessage(R.string.confirm_import_user_data)
-                .setPositiveButton(android.R.string.ok) { _, _ ->
-                    importLauncher.launch("application/zip")
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+        screen.section(
+            R.string.settings_section_compat,
+            "keyboard_height_percent_base", "ignore_system_cursor", "ignore_system_window_insets",
+            "vivo_keypress_workaround", "disable_animation", "hide_key_config"
+        )
+        screen.section(
+            R.string.settings_section_plugins, "allow_original_plugins", "allowed_plugin_prefixes"
+        )
+        screen.addCategory(R.string.settings_section_diagnostics) {
+            addPreference(
+                page(
+                    R.string.settings_diagnostics, R.string.slei_performance_detail_summary,
+                    SettingsRoute.SleiDiagnostics
+                )
+            )
+            addPreference(page(R.string.developer, R.string.settings_developer_summary, SettingsRoute.Developer))
         }
     }
 }

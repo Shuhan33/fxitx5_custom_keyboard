@@ -31,7 +31,6 @@ import org.fcitx.fcitx5.android.ui.setup.SetupActivity
 import org.fcitx.fcitx5.android.utils.navigateWithAnim
 import org.fcitx.fcitx5.android.utils.parcelable
 import org.fcitx.fcitx5.android.utils.startActivity
-import splitties.dimensions.dp
 import splitties.views.topPadding
 
 class MainActivity : AppCompatActivity() {
@@ -57,8 +56,6 @@ class MainActivity : AppCompatActivity() {
         }
         setContentView(binding.root)
         setSupportActionBar(binding.toolbar)
-        // always show toolbar back arrow icon
-        supportActionBar?.setDisplayHomeAsUpEnabled(true)
         navController = binding.navHostFragment.getFragment<NavHostFragment>().navController
         navController.graph = SettingsRoute.createGraph(navController)
         shareReceiveManager = ShareReceiveManager(this) { message, action ->
@@ -80,16 +77,14 @@ class MainActivity : AppCompatActivity() {
         viewModel.toolbarTitle.observe(this) {
             supportActionBar!!.title = it
         }
-        viewModel.toolbarShadow.observe(this) {
-            binding.toolbar.elevation = dp(if (it) 4f else 0f)
-        }
         navController.addOnDestinationChangedListener { _, dest, _ ->
             dest.label?.let { viewModel.setToolbarTitle(it.toString()) }
-            if (dest.hasRoute<SettingsRoute.Theme>()) {
-                viewModel.disableToolbarShadow()
-            } else {
-                viewModel.enableToolbarShadow()
-            }
+            // The home page has a large title and nothing to go back to.
+            val home = dest.hasRoute<SettingsRoute.Index>()
+            supportActionBar?.setDisplayHomeAsUpEnabled(!home)
+            binding.toolbar.setTitleTextAppearance(
+                this, if (home) R.style.SettingsHomeTitle else R.style.SettingsPageTitle
+            )
         }
         processIntent(intent, savedInstanceState)
         checkNotificationPermission()

@@ -6,32 +6,11 @@ package org.fcitx.fcitx5.android.ui.main.settings
 
 import android.content.Context
 import android.util.AttributeSet
-import android.view.View
-import android.widget.SeekBar
-import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
-import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.edit
 import androidx.preference.DialogPreference
+import androidx.preference.PreferenceViewHolder
+import fcitx5.slei.ui.SettingsSlider
 import org.fcitx.fcitx5.android.R
-import org.fcitx.fcitx5.android.utils.setOnChangeListener
-import splitties.dimensions.dp
-import splitties.resources.resolveThemeAttribute
-import splitties.views.dsl.constraintlayout.below
-import splitties.views.dsl.constraintlayout.centerHorizontally
-import splitties.views.dsl.constraintlayout.constraintLayout
-import splitties.views.dsl.constraintlayout.endOfParent
-import splitties.views.dsl.constraintlayout.lParams
-import splitties.views.dsl.constraintlayout.matchConstraints
-import splitties.views.dsl.constraintlayout.startOfParent
-import splitties.views.dsl.constraintlayout.topOfParent
-import splitties.views.dsl.core.add
-import splitties.views.dsl.core.horizontalMargin
-import splitties.views.dsl.core.seekBar
-import splitties.views.dsl.core.textView
-import splitties.views.dsl.core.verticalMargin
-import splitties.views.dsl.core.wrapContent
-import splitties.views.textAppearance
 
 class TwinSeekBarPreference @JvmOverloads constructor(
     context: Context,
@@ -89,79 +68,35 @@ class TwinSeekBarPreference @JvmOverloads constructor(
         }
     }
 
-    override fun onClick() {
-        showDialog()
+    init {
+        layoutResource = R.layout.preference_slider
+        isSelectable = false
     }
 
-    private fun ConstraintLayout.addSeekBar(
-        label: String,
-        initialValue: Int,
-        defaultValue: Int? = null,
-        belowView: View? = null
-    ): SeekBar {
-        val textLabel = textView {
-            text = label
-            textAppearance = context.resolveThemeAttribute(android.R.attr.textAppearanceListItem)
-        }
-        val valueLabel = textView {
-            text = textForValue(initialValue, defaultValue)
-            textAppearance = context.resolveThemeAttribute(android.R.attr.textAppearanceListItem)
-        }
-        val seekBar = seekBar {
-            max = progressForValue(this@TwinSeekBarPreference.max)
-            progress = progressForValue(initialValue)
-            setOnChangeListener {
-                valueLabel.text = textForValue(valueForProgress(it), defaultValue)
-            }
-        }
-        val textMargin = dp(24)
-        val seekBarMargin = dp(10)
-        add(textLabel, lParams(wrapContent, wrapContent) {
-            if (belowView == null) topOfParent(textMargin)
-            else below(belowView, textMargin)
-            startOfParent(textMargin)
-        })
-        add(valueLabel, lParams(wrapContent, wrapContent) {
-            if (belowView == null) topOfParent(textMargin)
-            else below(belowView, textMargin)
-            endOfParent(textMargin)
-        })
-        add(seekBar, lParams(matchConstraints, wrapContent) {
-            below(valueLabel, seekBarMargin)
-            centerHorizontally(seekBarMargin)
-        })
-        return seekBar
+    override fun onClick() = Unit
+
+    override fun onBindViewHolder(holder: PreferenceViewHolder) {
+        SettingsSlider.prepare(holder, 2)
+        super.onBindViewHolder(holder)
+        SettingsSlider.bind(
+            holder,
+            enabled = isEnabled,
+            isDefault = value == default && secondaryValue == secondaryDefault,
+            onReset = { setValue(default, secondaryDefault) },
+            bars = listOf(
+                bar(label, value, default) { setValue(it, secondaryValue) },
+                bar(secondaryLabel, secondaryValue, secondaryDefault) { setValue(value, it) },
+            ),
+        )
     }
 
-    private fun showDialog() {
-        var messageText: TextView? = null
-        val primarySeekBar: SeekBar
-        val secondarySeekBar: SeekBar
-        val dialogContent = context.constraintLayout {
-            if (dialogMessage != null) {
-                messageText = textView { text = dialogMessage }
-                add(messageText, lParams {
-                    verticalMargin = dp(8)
-                    horizontalMargin = dp(24)
-                })
-            }
-            primarySeekBar = addSeekBar(label, value, default, messageText)
-            secondarySeekBar = addSeekBar(secondaryLabel, secondaryValue, secondaryDefault, primarySeekBar)
-        }
-        AlertDialog.Builder(context)
-            .setTitle(this@TwinSeekBarPreference.dialogTitle)
-            .setView(dialogContent)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val primary = valueForProgress(primarySeekBar.progress)
-                val secondary = valueForProgress(secondarySeekBar.progress)
-                setValue(primary, secondary)
-            }
-            .setNeutralButton(R.string.default_) { _, _ ->
-                setValue(default, secondaryDefault)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
+    private fun bar(label: String, value: Int, default: Int, onValue: (Int) -> Unit) = SettingsSlider.Bar(
+        label = label,
+        maxProgress = progressForValue(max),
+        progress = progressForValue(value),
+        textFor = { textForValue(valueForProgress(it), default) },
+        onCommit = { onValue(valueForProgress(it)) },
+    )
 
     private fun setValue(primary: Int, secondary: Int) {
         if (callChangeListener(primary to secondary)) {

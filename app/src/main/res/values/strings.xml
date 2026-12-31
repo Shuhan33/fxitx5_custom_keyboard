@@ -75,7 +75,7 @@
     <string name="virtual_keyboard">虚拟键盘</string>
     <string name="virtual_keyboard_summary">调整键盘高度、边距和分体键盘</string>
     <string name="keyboard_category_layout">布局与尺寸</string>
-    <string name="keyboard_category_layout_summary">键盘高度（竖屏默认 30%）、左右边距、分体键盘</string>
+    <string name="keyboard_category_layout_summary">键盘高度（竖屏默认 27%）、左右边距、分体键盘</string>
     <string name="keyboard_category_behavior">按键行为</string>
     <string name="keyboard_category_feedback">按键反馈</string>
     <string name="keyboard_category_toolbar">工具栏与候选栏</string>
@@ -891,7 +891,7 @@
     <string name="slei_stats_overview_summary">累计 %1$d 字 · %2$d 次提交 · 今日 %3$d 字</string>
     <string name="slei_stats_top_phrases">最常用词句</string>
     <string name="slei_stats_empty">还没有统计数据</string>
-    <string name="slei_stats_manage_hint">点击管理；长按词句可从排行榜隐藏</string>
+    <string name="slei_stats_manage_hint">点按管理，可隐藏不想显示的词句</string>
     <string name="slei_stats_manage_phrases">管理常用词句</string>
     <string name="slei_stats_hide_phrase_confirm">不再在统计榜单显示“%1$s”？</string>
     <string name="slei_stats_hide">隐藏记录</string>

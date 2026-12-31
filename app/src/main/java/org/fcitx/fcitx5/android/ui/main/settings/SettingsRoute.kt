@@ -15,7 +15,11 @@ import androidx.savedstate.SavedState
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import fcitx5.slei.ui.SettingsSearchFragment
+import fcitx5.slei.ui.SleiBackupFragment
 import fcitx5.slei.ui.SleiDataFragment
+import fcitx5.slei.ui.SleiDiagnosticsFragment
+import fcitx5.slei.ui.SleiWordsFragment
 import fcitx5.slei.ui.SleiPrivacyFragment
 import fcitx5.slei.ui.SleiPerformanceFragment
 import fcitx5.slei.ui.SleiVoiceFragment
@@ -100,6 +104,18 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data object Advanced : SettingsRoute()
+
+    @Serializable
+    data object SettingsSearch : SettingsRoute()
+
+    @Serializable
+    data object SleiWords : SettingsRoute()
+
+    @Serializable
+    data object SleiBackup : SettingsRoute()
+
+    @Serializable
+    data object SleiDiagnostics : SettingsRoute()
 
     @Serializable
     data object SleiData : SettingsRoute()
@@ -248,7 +264,7 @@ sealed class SettingsRoute : Parcelable {
 
             fragment<GlobalConfigFragment, GlobalConfig>()
             fragment<InputMethodListFragment, InputMethodList> {
-                label = ctx.getString(R.string.input_methods)
+                label = ctx.getString(R.string.settings_ime)
             }
             fragment<InputMethodConfigFragment, InputMethodConfig>()
             fragment<AddonListFragment, AddonList> {
@@ -259,14 +275,14 @@ sealed class SettingsRoute : Parcelable {
             /* ========== Android ========== */
 
             fragment<ThemeFragment, Theme> {
-                label = ctx.getString(R.string.theme)
+                label = ctx.getString(R.string.settings_theme)
             }
             fragment<KeyboardSettingsFragment, VirtualKeyboard> {
                 label = ctx.getString(R.string.virtual_keyboard)
             }
             fragment<KeyboardGroupFragment, KeyboardGroup>()
             fragment<CandidatesSettingsFragment, CandidatesWindow> {
-                label = ctx.getString(R.string.candidates_window)
+                label = ctx.getString(R.string.settings_candidates_window)
             }
             fragment<ClipboardSettingsFragment, Clipboard> {
                 label = ctx.getString(R.string.clipboard)
@@ -281,7 +297,19 @@ sealed class SettingsRoute : Parcelable {
                 label = ctx.getString(R.string.advanced)
             }
             fragment<SleiDataFragment, SleiData> {
-                label = ctx.getString(R.string.slei_data_and_stats)
+                label = ctx.getString(R.string.settings_stats)
+            }
+            fragment<SettingsSearchFragment, SettingsSearch> {
+                label = ctx.getString(R.string.settings_search)
+            }
+            fragment<SleiWordsFragment, SleiWords> {
+                label = ctx.getString(R.string.settings_words)
+            }
+            fragment<SleiBackupFragment, SleiBackup> {
+                label = ctx.getString(R.string.settings_backup)
+            }
+            fragment<SleiDiagnosticsFragment, SleiDiagnostics> {
+                label = ctx.getString(R.string.settings_diagnostics)
             }
             fragment<SleiWeeklyReportFragment, SleiWeeklyReport> {
                 label = ctx.getString(R.string.slei_weekly_report)
