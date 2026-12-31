@@ -76,6 +76,10 @@ class VoiceAsrConfig(
 ) {
     val host: String get() = VoiceEndpoint.hostOf(baseUrl)
 
+    fun sameTarget(other: VoiceAsrConfig): Boolean =
+        provider == other.provider && baseUrl == other.baseUrl && model == other.model &&
+            apiKey == other.apiKey && format == other.format
+
     /** The first problem that prevents a request, or null when the configuration is usable. */
     fun problem(): VoiceError? = when {
         baseUrl.isEmpty() -> VoiceError.InvalidEndpoint

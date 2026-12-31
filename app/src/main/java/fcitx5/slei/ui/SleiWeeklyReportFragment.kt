@@ -5,7 +5,6 @@
 package fcitx5.slei.ui
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -281,7 +280,7 @@ class SleiWeeklyReportFragment : Fragment() {
         Tab.entries.forEachIndexed { index, tab ->
             val button = tabButtons[index]
             val selected = tab == selectedTab
-            button.setTextColor(if (selected) Color.WHITE else labelColor)
+            button.setTextColor(if (selected) ctx.getColor(R.color.settings_on_primary) else labelColor)
             button.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             button.background = if (selected) rounded(blue, ctx.dp(9).toFloat()) else null
             button.isSelected = selected
@@ -294,7 +293,7 @@ class SleiWeeklyReportFragment : Fragment() {
         val blue = ContextCompat.getColor(ctx, R.color.apple_blue)
         weekSubButtons.forEachIndexed { index, button ->
             val selected = index == selectedWeeksAgo
-            button.setTextColor(if (selected) Color.WHITE else labelColor)
+            button.setTextColor(if (selected) ctx.getColor(R.color.settings_on_primary) else labelColor)
             button.background = if (selected) rounded(blue, ctx.dp(9).toFloat()) else null
             button.isSelected = selected
         }

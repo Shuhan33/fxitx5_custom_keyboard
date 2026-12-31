@@ -145,7 +145,7 @@ object VoiceAsrProtocol {
      */
     fun parseResponse(format: VoiceApiFormat, status: Int, body: String, apiKey: String): String {
         if (status !in 200..299) {
-            throw VoiceAsrException(errorForStatus(status), errorDetail(status, body, apiKey))
+            throw VoiceAsrException(errorForStatus(status), errorDetail(status, body, apiKey), status)
         }
         val root = parseObject(body) ?: throw VoiceAsrException(VoiceError.BadResponse)
         return when (format) {
@@ -164,7 +164,7 @@ object VoiceAsrProtocol {
      */
     fun parseModels(status: Int, body: String, apiKey: String): List<String> {
         if (status !in 200..299) {
-            throw VoiceAsrException(errorForStatus(status), errorDetail(status, body, apiKey))
+            throw VoiceAsrException(errorForStatus(status), errorDetail(status, body, apiKey), status)
         }
         val data = parseObject(body)?.get("data") as? JsonArray
             ?: throw VoiceAsrException(VoiceError.BadResponse)

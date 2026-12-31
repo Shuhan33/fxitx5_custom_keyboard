@@ -51,6 +51,9 @@ class CloudVoiceController(
     private var sessionJob: Job? = null
     private var stopRecording: CompletableDeferred<Unit>? = null
 
+    /** Read together with the APIs at the start of each session. */
+    private var language = VoiceLanguage.Auto
+
     /** Identifies the editor the session was started in. */
     private var editorGeneration = -1
     private var barState: VoiceBarState = VoiceBarState.Hidden
@@ -128,12 +131,12 @@ class CloudVoiceController(
         VoiceAudio.problem(pcm)?.let { throw VoiceAsrException(it) }
         val text = VoiceFailover.firstReply(
             services = services,
-            onError = { (id, _), error ->
+            onError = { target, error ->
                 if (VoiceFailover.blamesService(error)) {
-                    withContext(Dispatchers.IO) { VoiceSettings.open(service)?.recordFailure(id) }
+                    withContext(Dispatchers.IO) { VoiceSettings.open(service)?.recordFailure(target.id) }
                 }
             },
-            call = { (_, config) -> recognize(config, pcm) },
+            call = { target -> recognize(target, pcm) },
         )
         val dropFullStop = withContext(Dispatchers.IO) {
             VoiceSettings.open(service)?.dropTrailingFullStop == true
@@ -142,7 +145,8 @@ class CloudVoiceController(
     }
 
     /** Sends the recording and notes how long it took. The usage record holds no audio or text. */
-    private suspend fun recognize(config: VoiceAsrConfig, pcm: ByteArray): String {
+    private suspend fun recognize(target: VoiceService, pcm: ByteArray): String {
+        val config = target.config(language)
         val sentAt = System.currentTimeMillis()
         val start = SystemClock.elapsedRealtime()
         var outcome = VoiceError.BadResponse.name
@@ -165,6 +169,8 @@ class CloudVoiceController(
                     time = sentAt,
                     provider = config.provider.id,
                     model = config.model,
+                    service = target.id,
+                    name = target.name,
                     audioMs = pcm.size * 1000L / VoiceAudio.BYTES_PER_SECOND,
                     latencyMs = SystemClock.elapsedRealtime() - start,
                     characters = characters,
@@ -174,19 +180,20 @@ class CloudVoiceController(
         }
     }
 
-    /** The APIs to try, by entry id and in calling order. Never empty. */
-    private fun loadServices(): List<Pair<String, VoiceAsrConfig>> {
+    /** The APIs to try, in calling order. Never empty. */
+    private fun loadServices(): List<VoiceService> {
         val settings = VoiceSettings.open(service) ?: throw VoiceAsrException(VoiceError.DeviceLocked)
-        val all = settings.services.map { it.id to it.config(settings.language) }
-        val complete = all.filter { (_, config) -> config.problem() == null }
+        language = settings.language
+        val all = settings.services.filter { it.enabled }
+        val complete = all.filter { it.config().problem() == null }
         if (complete.isEmpty()) {
             throw VoiceAsrException(
-                all.firstNotNullOfOrNull { (_, config) -> config.problem() } ?: VoiceError.MissingApiKey
+                all.firstNotNullOfOrNull { it.config().problem() } ?: VoiceError.MissingApiKey
             )
         }
-        val allowed = complete.filter { (_, config) -> settings.hasConsentFor(config.host) }
+        val allowed = complete.filter { settings.hasConsentFor(it.config().host) }
         if (allowed.isEmpty()) throw VoiceAsrException(VoiceError.NotEnabled)
-        val usable = allowed.filter { (id, _) -> settings.pauseOf(id) == VoicePause.None }
+        val usable = allowed.filter { settings.pauseOf(it.id) == VoicePause.None }
         if (usable.isEmpty()) throw VoiceAsrException(VoiceError.AllPaused)
         if (!VoiceInputAudioCapture.hasPermission(service)) {
             throw VoiceAsrException(VoiceError.NoMicrophonePermission)

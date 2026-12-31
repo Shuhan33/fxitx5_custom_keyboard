@@ -203,7 +203,7 @@ class SleiDataFragment : PaddingPreferenceFragment() {
                 .take(10)
                 .joinToString("\n") { "${it.key}  ·  ${it.value}" }
                 .ifBlank { getString(R.string.slei_stats_empty) }
-            val voice = VoiceUsageStore.snapshot(requireContext())
+            val voice = VoiceUsageStore.snapshot(requireContext()).totals
             val latency = voice.averageLatencyMs
             voiceUsagePreference?.summary = when {
                 voice.calls == 0L -> getString(R.string.voice_usage_empty)

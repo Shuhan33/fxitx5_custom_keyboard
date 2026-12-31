@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Both states measure 26 x 32 dp, so the switch is exactly as wide as its 52 dp track. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true">
+        <inset
+            android:insetLeft="2dp"
+            android:insetTop="5dp"
+            android:insetRight="2dp"
+            android:insetBottom="5dp">
+            <shape android:shape="oval">
+                <size
+                    android:width="22dp"
+                    android:height="22dp" />
+                <solid android:color="@color/settings_on_primary" />
+            </shape>
+        </inset>
+    </item>
+    <item>
+        <inset
+            android:insetLeft="5dp"
+            android:insetTop="8dp"
+            android:insetRight="5dp"
+            android:insetBottom="8dp">
+            <shape android:shape="oval">
+                <size
+                    android:width="16dp"
+                    android:height="16dp" />
+                <solid android:color="@color/settings_outline" />
+            </shape>
+        </inset>
+    </item>
+</selector>

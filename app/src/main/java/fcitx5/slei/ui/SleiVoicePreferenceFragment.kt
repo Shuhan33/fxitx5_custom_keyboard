@@ -5,6 +5,7 @@
 package fcitx5.slei.ui
 
 import android.content.Context
+import android.os.SystemClock
 import android.text.InputType
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -16,7 +17,13 @@ import androidx.appcompat.app.AlertDialog
 import androidx.preference.Preference
 import androidx.preference.PreferenceGroup
 import androidx.preference.SwitchPreferenceCompat
+import fcitx5.slei.voice.VoiceAsrClient
+import fcitx5.slei.voice.VoiceAsrException
+import fcitx5.slei.voice.VoiceAudio
 import fcitx5.slei.voice.VoiceProvider
+import fcitx5.slei.voice.VoiceService
+import fcitx5.slei.voice.VoiceSettings
+import fcitx5.slei.voice.VoiceTestResult
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.ui.common.PaddingPreferenceFragment
 import splitties.dimensions.dp
@@ -117,9 +124,41 @@ abstract class SleiVoicePreferenceFragment : PaddingPreferenceFragment() {
             .setNegativeButton(android.R.string.cancel, null)
     }
 
+    /**
+     * Sends one second of silence, never microphone audio, and stores the outcome with the entry.
+     * Returns the error, or null when the API works.
+     */
+    protected suspend fun test(settings: VoiceSettings, service: VoiceService): VoiceAsrException? {
+        val start = SystemClock.elapsedRealtime()
+        val failure = try {
+            VoiceAsrClient.recognize(
+                service.config(settings.language), VoiceAudio.silence(durationMs = 1000)
+            )
+            null
+        } catch (e: VoiceAsrException) {
+            e
+        }
+        val result = VoiceTestResult(
+            time = System.currentTimeMillis(),
+            latencyMs = SystemClock.elapsedRealtime() - start,
+            error = failure?.error?.name,
+            httpStatus = failure?.httpStatus,
+        )
+        // The entry may have been edited or deleted while the test was running.
+        if (settings.service(service.id)?.config()?.sameTarget(service.config()) == true) {
+            settings.update(service.id) { it.copy(lastTest = result) }
+            // It works again, so a pause from an earlier error has no reason to last.
+            if (failure == null) settings.clearFailures(service.id)
+        }
+        return failure
+    }
+
     protected fun toast(@StringRes text: Int) {
         context?.let { Toast.makeText(it, text, Toast.LENGTH_SHORT).show() }
     }
+
+    protected fun titleOf(service: VoiceService): String =
+        service.name.ifBlank { getString(service.voiceProvider.labelRes) }
 
     protected val VoiceProvider.labelRes: Int
         get() = when (this) {

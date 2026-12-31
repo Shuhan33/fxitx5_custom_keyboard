@@ -35,9 +35,16 @@ class VoiceSettings private constructor(private val prefs: SharedPreferences) {
 
     fun service(id: String): VoiceService? = services.firstOrNull { it.id == id }
 
-    /** A changed entry gets a fresh start: errors of its old key or address no longer count. */
     fun update(id: String, change: (VoiceService) -> VoiceService) {
         services = services.map { if (it.id == id) change(it) else it }
+    }
+
+    /**
+     * Changes the address, key, format or model. The entry gets a fresh start: errors and checks of
+     * the old configuration no longer count.
+     */
+    fun reconfigure(id: String, change: (VoiceService) -> VoiceService) {
+        update(id) { change(it).copy(lastTest = null) }
         clearFailures(id)
     }
 
@@ -98,9 +105,9 @@ class VoiceSettings private constructor(private val prefs: SharedPreferences) {
 
     fun hasConsentFor(host: String): Boolean = host.isNotEmpty() && host in consentHosts
 
-    /** Hosts of complete entries, in calling order. */
+    /** Hosts of complete, enabled entries, in calling order. */
     fun hosts(): List<String> =
-        services.map { it.config() }.filter { it.problem() == null }.map { it.host }.distinct()
+        services.filter { it.enabled }.map { it.config() }.filter { it.problem() == null }.map { it.host }.distinct()
 
     /** The user turned voice input on, even if no entry can be used right now. */
     fun isTurnedOn(): Boolean =

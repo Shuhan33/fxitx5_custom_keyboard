@@ -5,22 +5,30 @@
 package fcitx5.slei.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.format.DateUtils
+import android.text.style.ForegroundColorSpan
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.ColorRes
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
+import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
-import androidx.preference.PreferenceGroup
 import androidx.preference.SwitchPreferenceCompat
+import fcitx5.slei.voice.VoiceError
 import fcitx5.slei.voice.VoiceLanguage
 import fcitx5.slei.voice.VoicePause
 import fcitx5.slei.voice.VoiceProvider
 import fcitx5.slei.voice.VoiceService
 import fcitx5.slei.voice.VoiceSettings
 import fcitx5.slei.voice.messageRes
+import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.input.voice.VoiceInputAudioCapture
 import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
@@ -35,7 +43,10 @@ class SleiVoiceFragment : SleiVoicePreferenceFragment() {
     private var enabledSwitch: SwitchPreferenceCompat? = null
     private var microphoneRow: Preference? = null
     private var languageRow: Preference? = null
-    private var servicesGroup: PreferenceGroup? = null
+    private var cards: VoiceServicesPreference? = null
+
+    /** Ids of the entries being checked right now. */
+    private val testing = mutableSetOf<String>()
 
     /** Hosts to enable once the microphone permission, the only thing missing, is granted. */
     private var enableAfterPermission: List<String>? = null
@@ -90,7 +101,11 @@ class SleiVoiceFragment : SleiVoicePreferenceFragment() {
                     else microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
-            addCategory(R.string.voice_category_services) { servicesGroup = this }
+            addCategory(R.string.voice_category_services) {
+                cards = createCards(ctx, settings).also { addPreference(it) }
+                row(ctx, R.string.voice_service_add) { addService(settings) }
+                    .setSummary(R.string.voice_service_add_summary)
+            }
             addCategory(R.string.voice_category_pause) {
                 switch(
                     ctx, R.string.voice_pause_hourly, R.string.voice_pause_hourly_summary,
@@ -130,44 +145,118 @@ class SleiVoiceFragment : SleiVoicePreferenceFragment() {
             if (VoiceInputAudioCapture.hasPermission(ctx)) R.string.voice_permission_granted
             else R.string.voice_permission_missing
         )
-        servicesGroup?.apply {
-            removeAll()
-            settings.services.forEachIndexed { index, service ->
-                addPreference(Preference(ctx).apply {
-                    title = "${index + 1}. ${getString(service.voiceProvider.labelRes)}"
-                    summary = describe(settings, service)
-                    isIconSpaceReserved = false
-                    isSingleLineTitle = false
-                    setOnPreferenceClickListener {
-                        navigateWithAnim(SettingsRoute.SleiVoiceService(service.id))
-                        true
-                    }
-                })
-            }
-            row(ctx, R.string.voice_service_add) { addService(settings) }
-                .setSummary(R.string.voice_service_add_summary)
+        val firstUsable = settings.services.firstOrNull { service ->
+            service.enabled && service.config().problem() == null &&
+                settings.hasConsentFor(service.config().host) &&
+                settings.pauseOf(service.id) == VoicePause.None
         }
+        cards?.show(settings.services.map { service ->
+            val config = service.config()
+            VoiceServiceCard(
+                id = service.id,
+                title = titleOf(service),
+                current = settings.isTurnedOn() && service === firstUsable,
+                details = listOfNotNull(
+                    config.model.ifEmpty { null },
+                    config.host.ifEmpty { null },
+                    service.keyHint?.let { getString(R.string.voice_key_hint, it) },
+                ).joinToString(" · "),
+                status = describe(ctx, settings, service),
+                enabled = service.enabled,
+                testing = service.id in testing,
+            )
+        })
+        cards?.isVisible = settings.services.isNotEmpty()
     }
 
-    private fun describe(settings: VoiceSettings, service: VoiceService): String {
+    private fun describe(ctx: Context, settings: VoiceSettings, service: VoiceService): CharSequence {
+        val text = SpannableStringBuilder()
+        fun line(value: String, @ColorRes color: Int) {
+            if (text.isNotEmpty()) text.append('\n')
+            text.append(value, ForegroundColorSpan(ctx.getColor(color)), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         val config = service.config()
         val problem = config.problem()
-        val state = when {
-            problem != null -> getString(problem.messageRes)
+        when {
+            problem != null -> line(getString(problem.messageRes), R.color.apple_orange)
+            !service.enabled -> Unit
             settings.isTurnedOn() && !settings.hasConsentFor(config.host) ->
-                getString(R.string.voice_service_no_consent)
+                line(getString(R.string.voice_service_no_consent), R.color.apple_orange)
             else -> when (settings.pauseOf(service.id)) {
-                VoicePause.None -> null
-                VoicePause.Hour -> getString(R.string.voice_paused_hour)
-                VoicePause.Day -> getString(R.string.voice_paused_day)
+                VoicePause.None -> Unit
+                VoicePause.Hour -> line(getString(R.string.voice_paused_hour), R.color.apple_orange)
+                VoicePause.Day -> line(getString(R.string.voice_paused_day), R.color.apple_orange)
             }
         }
-        val details = listOfNotNull(
-            config.model.ifEmpty { null },
-            config.host.ifEmpty { null },
-            service.keyHint?.let { getString(R.string.voice_key_hint, it) },
-        ).joinToString(" · ")
-        return listOfNotNull(details.ifEmpty { null }, state).joinToString("\n")
+        val last = service.lastTest
+        when {
+            service.id in testing ->
+                line(getString(R.string.voice_test_running), R.color.apple_secondary_label)
+            last == null -> Unit
+            last.error == null -> line(
+                getString(R.string.voice_service_verified, last.latencyMs, ago(last.time)),
+                R.color.apple_green
+            )
+            else -> {
+                val reason = VoiceError.entries.firstOrNull { it.name == last.error }
+                    ?.let { getString(it.messageRes) } ?: last.error
+                line(
+                    getString(
+                        R.string.voice_service_verify_failed,
+                        listOfNotNull(last.httpStatus?.toString(), reason).joinToString(" · "),
+                        ago(last.time)
+                    ),
+                    R.color.apple_red
+                )
+            }
+        }
+        return text
+    }
+
+    private fun ago(time: Long): CharSequence {
+        val now = System.currentTimeMillis()
+        if (now - time < DateUtils.MINUTE_IN_MILLIS) return getString(R.string.voice_just_now)
+        return DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS)
+    }
+
+    private fun createCards(ctx: Context, settings: VoiceSettings) =
+        VoiceServicesPreference(ctx, object : VoiceServicesPreference.Listener {
+            override fun onOpen(id: String) =
+                navigateWithAnim(SettingsRoute.SleiVoiceService(id))
+
+            override fun onEnabledChanged(id: String, enabled: Boolean) {
+                settings.update(id) { it.copy(enabled = enabled) }
+                refresh()
+                if (enabled) {
+                    askedAboutNewHosts = false
+                    askAboutNewHosts()
+                }
+            }
+
+            override fun onTest(id: String) = verify(settings, id)
+
+            override fun onReordered(ids: List<String>) {
+                settings.services = VoiceService.reorder(settings.services, ids)
+                refresh()
+            }
+        })
+
+    private fun verify(settings: VoiceSettings, id: String) {
+        val service = settings.service(id) ?: return
+        service.config().problem()?.let {
+            toast(it.messageRes)
+            return
+        }
+        if (!testing.add(id)) return
+        refresh()
+        lifecycleScope.launch {
+            try {
+                test(settings, service)
+            } finally {
+                testing.remove(id)
+            }
+            refresh()
+        }
     }
 
     private fun addService(settings: VoiceSettings) {

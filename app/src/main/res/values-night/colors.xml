@@ -1,13 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="apple_grouped_bg">#000000</color>
-    <color name="apple_label">#FFFFFF</color>
-    <color name="apple_separator">#38383A</color>
-    <color name="apple_secondary_label">#98989F</color>
-    <color name="apple_orange">#FF9F0A</color>
-    <color name="apple_green">#30D158</color>
-    <color name="apple_red">#FF453A</color>
-    <color name="apple_purple">#BF5AF2</color>
-    <color name="apple_teal">#40C8E0</color>
-    <color name="apple_indigo">#5E5CE6</color>
+    <color name="apple_grouped_bg">#131314</color>
+    <color name="apple_card">#28292A</color>
+    <color name="apple_label">#E3E3E3</color>
+    <color name="apple_separator">#444746</color>
+    <color name="apple_secondary_label">#C4C7C5</color>
+    <color name="apple_orange">#FDD663</color>
+    <color name="apple_green">#6DD58C</color>
+    <color name="apple_red">#F2B8B5</color>
+    <color name="apple_purple">#D7AEFB</color>
+    <color name="apple_teal">#78D9EC</color>
+    <color name="apple_indigo">#A5B4FC</color>
+    <color name="apple_blue">#A8C7FA</color>
+    <!-- Material roles without an equivalent above -->
+    <color name="settings_on_primary">#062E6F</color>
+    <color name="settings_icon_container">#004A77</color>
+    <color name="settings_on_icon_container">#C2E7FF</color>
+    <color name="settings_track_off">#444746</color>
+    <color name="settings_outline">#8E918F</color>
 </resources>

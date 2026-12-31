@@ -69,7 +69,8 @@ object VoiceUsageStore {
 
     private fun openLocked(context: Context): StatsFileStore = store
         ?: StatsFileStore(File(context.filesDir, FILE_PATH)).also { opened ->
-            usage = opened.load { json.decodeFromString(VoiceUsage.serializer(), it) } ?: VoiceUsage()
+            usage = opened.load { json.decodeFromString(VoiceUsage.serializer(), it).upgraded() }
+                ?: VoiceUsage()
             store = opened
         }
 }

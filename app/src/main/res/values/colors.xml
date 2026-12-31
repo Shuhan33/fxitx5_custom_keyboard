@@ -12,17 +12,22 @@
     <color name="update_asset_failed_bg">#14D50000</color>
     <color name="zxing_viewfinder_mask">#55000000</color>
     <color name="zxing_viewfinder_laser">#2196F3</color>
-    <color name="apple_grouped_bg">#F2F2F7</color>
-    <color name="apple_grouped_bg_night">#000000</color>
-    <color name="apple_label">#000000</color>
-    <color name="apple_label_night">#FFFFFF</color>
-    <color name="apple_blue">#007AFF</color>
-    <color name="apple_separator">#C6C6C8</color>
-    <color name="apple_secondary_label">#8A8A8E</color>
-    <color name="apple_orange">#FF9500</color>
-    <color name="apple_green">#34C759</color>
-    <color name="apple_red">#FF3B30</color>
-    <color name="apple_purple">#AF52DE</color>
-    <color name="apple_teal">#30B0C7</color>
-    <color name="apple_indigo">#5856D6</color>
+    <color name="apple_grouped_bg">#F0F4F9</color>
+    <color name="apple_card">#FFFFFF</color>
+    <color name="apple_label">#1F1F1F</color>
+    <color name="apple_blue">#0B57D0</color>
+    <color name="apple_separator">#C4C7C5</color>
+    <color name="apple_secondary_label">#5F6368</color>
+    <color name="apple_orange">#B06000</color>
+    <color name="apple_green">#146C2E</color>
+    <color name="apple_red">#B3261E</color>
+    <color name="apple_purple">#8430CE</color>
+    <color name="apple_teal">#00796B</color>
+    <color name="apple_indigo">#3F51B5</color>
+    <!-- Material roles without an equivalent above -->
+    <color name="settings_on_primary">#FFFFFF</color>
+    <color name="settings_icon_container">#D3E3FD</color>
+    <color name="settings_on_icon_container">#041E49</color>
+    <color name="settings_track_off">#E1E3E1</color>
+    <color name="settings_outline">#747775</color>
 </resources>

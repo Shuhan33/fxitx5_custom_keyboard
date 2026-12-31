@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceServiceTest {
@@ -43,13 +44,21 @@ class VoiceServiceTest {
     }
 
     @Test
-    fun movesAnEntryToAnyPosition() {
+    fun followsTheDraggedOrder() {
         val services = listOf(service("a"), service("b"), service("c"))
-        fun moved(id: String, position: Int) = VoiceService.move(services, id, position).map { it.id }
-        assertEquals(listOf("c", "a", "b"), moved("c", 0))
-        assertEquals(listOf("b", "c", "a"), moved("a", 2))
-        assertEquals(listOf("a", "b", "c"), moved("b", 1))
-        assertEquals(listOf("a", "b", "c"), moved("missing", 0))
+        fun order(vararg ids: String) = VoiceService.reorder(services, ids.toList()).map { it.id }
+        assertEquals(listOf("c", "a", "b"), order("c", "a", "b"))
+        // An entry added meanwhile is kept, and a deleted one is ignored.
+        assertEquals(listOf("b", "a", "c"), order("b", "gone", "a"))
+    }
+
+    @Test
+    fun entriesOfTheFirstListVersionAreEnabled() {
+        val old = """{"id":"1","provider":"mimo","baseUrl":"","model":"","apiKey":"k","format":""}"""
+        val service = Json.decodeFromString(VoiceService.serializer(), old)
+        assertTrue(service.enabled)
+        assertEquals("", service.name)
+        assertNull(service.lastTest)
     }
 
     @Test

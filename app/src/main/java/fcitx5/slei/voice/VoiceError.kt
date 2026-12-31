@@ -44,4 +44,8 @@ enum class VoiceError {
 }
 
 /** [detail] is server text for the settings page only. It is never logged. */
-class VoiceAsrException(val error: VoiceError, val detail: String? = null) : Exception(error.name)
+class VoiceAsrException(
+    val error: VoiceError,
+    val detail: String? = null,
+    val httpStatus: Int? = null,
+) : Exception(error.name)

@@ -7,6 +7,15 @@
         <item name="colorOnPrimary">@color/apple_label</item>
         <item name="colorSecondary">@color/apple_blue</item>
         <item name="colorAccent">@color/apple_blue</item>
+        <item name="colorOnSecondary">@color/settings_on_primary</item>
+        <item name="colorSurface">@color/apple_card</item>
+        <item name="colorOnSurface">@color/apple_label</item>
+        <item name="android:colorBackground">@color/apple_grouped_bg</item>
+        <item name="android:colorBackgroundFloating">@color/apple_card</item>
+        <item name="colorBackgroundFloating">@color/apple_card</item>
+        <item name="alertDialogTheme">@style/SettingsAlertDialog</item>
+        <item name="switchStyle">@style/SettingsSwitch</item>
+        <item name="android:switchStyle">@style/SettingsPlatformSwitch</item>
         <item name="android:windowBackground">@color/apple_grouped_bg</item>
         <item name="android:statusBarColor">@color/apple_grouped_bg</item>
         <item name="android:navigationBarColor">@color/apple_grouped_bg</item>
@@ -17,6 +26,23 @@
         <item name="colorLogInfo">@color/blue_500</item>
         <item name="colorLogDebug">@color/grey_700</item>
         <item name="colorLogVerbose">@color/grey_700</item>
+    </style>
+
+    <style name="SettingsAlertDialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/settings_dialog_background</item>
+    </style>
+
+    <style name="SettingsSwitch" parent="Widget.AppCompat.CompoundButton.Switch">
+        <item name="android:thumb">@drawable/settings_switch_thumb</item>
+        <item name="track">@drawable/settings_switch_track</item>
+        <item name="switchMinWidth">52dp</item>
+    </style>
+
+    <!-- The same look for preferences that use the switch of the system. -->
+    <style name="SettingsPlatformSwitch" parent="@android:style/Widget.Material.CompoundButton.Switch">
+        <item name="android:thumb">@drawable/settings_switch_thumb</item>
+        <item name="android:track">@drawable/settings_switch_track</item>
+        <item name="android:switchMinWidth">52dp</item>
     </style>
 
     <style name="Theme.InputViewTheme" parent="@android:style/Theme.DeviceDefault.Settings" />

@@ -15,7 +15,6 @@ import fcitx5.slei.voice.VoiceApiFormat
 import fcitx5.slei.voice.VoiceAsrClient
 import fcitx5.slei.voice.VoiceAsrConfig
 import fcitx5.slei.voice.VoiceAsrException
-import fcitx5.slei.voice.VoiceAudio
 import fcitx5.slei.voice.VoiceEndpoint
 import fcitx5.slei.voice.VoicePause
 import fcitx5.slei.voice.VoiceProvider
@@ -28,13 +27,13 @@ import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
 import org.fcitx.fcitx5.android.utils.addCategory
 import org.fcitx.fcitx5.android.utils.lazyRoute
 
-/** 单个 API 的设置：调用顺序、地址、密钥和模型。 */
+/** 单个 API 的设置：名称、地址、密钥和模型。 */
 class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
     private val args by lazyRoute<SettingsRoute.SleiVoiceService>()
 
     private var settings: VoiceSettings? = null
 
-    private var orderRow: Preference? = null
+    private var nameRow: Preference? = null
     private var pauseRow: Preference? = null
     private var baseUrlRow: Preference? = null
     private var formatRow: Preference? = null
@@ -62,7 +61,7 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
         this.settings = settings
         preferenceScreen.apply {
             addCategory(provider.labelRes) {
-                orderRow = row(ctx, R.string.voice_service_order) { chooseOrder(settings) }
+                nameRow = row(ctx, R.string.voice_service_name) { edit(::editName) }
                 pauseRow = row(ctx, R.string.voice_pause_resume) {
                     settings.clearFailures(args.id)
                     refresh()
@@ -86,10 +85,8 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
     override fun refresh() {
         val ctx = context ?: return
         val settings = settings ?: return
-        val services = settings.services
-        val index = services.indexOfFirst { it.id == args.id }
-        val service = services.getOrNull(index) ?: return
-        orderRow?.summary = getString(R.string.voice_service_order_value, index + 1, services.size)
+        val service = settings.service(args.id) ?: return
+        nameRow?.summary = titleOf(service)
         val pause = settings.pauseOf(service.id)
         pauseRow?.isVisible = pause != VoicePause.None
         pauseRow?.setSummary(
@@ -111,13 +108,15 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
         if (testRow?.isEnabled == true) testRow?.setSummary(R.string.voice_test_summary)
     }
 
-    private fun chooseOrder(settings: VoiceSettings) {
-        val services = settings.services
-        choose(
-            R.string.voice_service_order,
-            services.indices.map { getString(R.string.voice_service_position, it + 1) },
-            services.indexOfFirst { it.id == args.id }
-        ) { settings.services = VoiceService.move(settings.services, args.id, it) }
+    private fun editName(settings: VoiceSettings, service: VoiceService) {
+        val input = editText(InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).apply {
+            hint = getString(service.voiceProvider.labelRes)
+            setText(service.name)
+        }
+        editDialog(R.string.voice_service_name, null, input) {
+            val name = input.text.toString().trim()
+            settings.update(service.id) { it.copy(name = name) }
+        }.show()
     }
 
     private fun chooseFormat(settings: VoiceSettings, service: VoiceService) {
@@ -125,7 +124,7 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
         choose(
             R.string.voice_format, items.map { getString(it.labelRes) },
             items.indexOf(service.apiFormat)
-        ) { which -> settings.update(service.id) { it.copy(format = items[which].id) } }
+        ) { which -> settings.reconfigure(service.id) { it.copy(format = items[which].id) } }
     }
 
     private fun editBaseUrl(settings: VoiceSettings, service: VoiceService) {
@@ -148,7 +147,7 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
             if (url == null) {
                 toast(R.string.voice_err_invalid_endpoint)
             } else {
-                settings.update(service.id) { it.copy(baseUrl = url) }
+                settings.reconfigure(service.id) { it.copy(baseUrl = url) }
             }
         }.show()
     }
@@ -160,7 +159,7 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
         }
         editDialog(R.string.voice_model, null, input) {
             val model = input.text.toString().trim().ifEmpty { service.voiceProvider.defaultModel }
-            settings.update(service.id) { it.copy(model = model) }
+            settings.reconfigure(service.id) { it.copy(model = model) }
         }.show()
     }
 
@@ -181,13 +180,13 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
             when {
                 key.isEmpty() -> {}
                 VoiceAsrConfig.isValidApiKey(key) ->
-                    settings.update(service.id) { it.copy(apiKey = key) }
+                    settings.reconfigure(service.id) { it.copy(apiKey = key) }
                 else -> toast(R.string.voice_err_invalid_api_key)
             }
         }
         if (service.apiKey.isNotEmpty()) {
             builder.setNeutralButton(R.string.voice_api_key_clear) { _, _ ->
-                settings.update(service.id) { it.copy(apiKey = "") }
+                settings.reconfigure(service.id) { it.copy(apiKey = "") }
                 refresh()
             }
         }
@@ -243,15 +242,14 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
                 return@launch
             }
             choose(R.string.voice_fetch_models_choose, models, models.indexOf(current.model)) { which ->
-                settings.update(service.id) { it.copy(model = models[which]) }
+                settings.reconfigure(service.id) { it.copy(model = models[which]) }
             }
         }
     }
 
     /** Sends one second of silence, never microphone audio. */
     private fun testConnection(settings: VoiceSettings, service: VoiceService) {
-        val config = service.config(settings.language)
-        config.problem()?.let {
+        service.config().problem()?.let {
             toast(it.messageRes)
             return
         }
@@ -259,13 +257,11 @@ class SleiVoiceServiceFragment : SleiVoicePreferenceFragment() {
         row.isEnabled = false
         row.setSummary(R.string.voice_test_running)
         lifecycleScope.launch {
-            val message = try {
-                VoiceAsrClient.recognize(config, VoiceAudio.silence(durationMs = 1000))
-                // It works again, so a pause from an earlier error has no reason to last.
-                settings.clearFailures(service.id)
+            val failure = test(settings, service)
+            val message = if (failure == null) {
                 getString(R.string.voice_test_ok)
-            } catch (e: VoiceAsrException) {
-                listOfNotNull(getString(e.error.messageRes), e.detail).joinToString("\n\n")
+            } else {
+                listOfNotNull(getString(failure.error.messageRes), failure.detail).joinToString("\n\n")
             }
             row.isEnabled = true
             refresh()

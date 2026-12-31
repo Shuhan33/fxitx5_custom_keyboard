@@ -6,6 +6,16 @@ package fcitx5.slei.voice
 
 import kotlinx.serialization.Serializable
 
+/** Outcome of the latest check of an API with one second of silence. */
+@Serializable
+data class VoiceTestResult(
+    val time: Long,
+    val latencyMs: Long,
+    /** Name of a [VoiceError], or null when the test passed. */
+    val error: String? = null,
+    val httpStatus: Int? = null,
+)
+
 /**
  * One configured API: a service, its address and one key. The list order is the calling order.
  * Two keys of the same service are two entries.
@@ -20,6 +30,11 @@ data class VoiceService(
     val apiKey: String = "",
     /** [VoiceApiFormat.id], used only when the provider has no fixed format. */
     val format: String = "",
+    /** Chosen by the user; the provider's name is shown when empty. */
+    val name: String = "",
+    /** Disabled entries stay in the list but are never called. */
+    val enabled: Boolean = true,
+    val lastTest: VoiceTestResult? = null,
 ) {
     val voiceProvider: VoiceProvider get() = VoiceProvider.fromId(provider)
 
@@ -75,12 +90,10 @@ data class VoiceService(
             }
         }
 
-        /** Moves the entry [id] to [position], counted from 0. */
-        fun move(services: List<VoiceService>, id: String, position: Int): List<VoiceService> {
-            val service = services.firstOrNull { it.id == id } ?: return services
-            val rest = services - service
-            val index = position.coerceIn(0, rest.size)
-            return rest.take(index) + service + rest.drop(index)
-        }
+        /** Sorts by [ids]. Entries that are not listed keep their order at the end. */
+        fun reorder(services: List<VoiceService>, ids: List<String>): List<VoiceService> =
+            services.sortedBy { service ->
+                ids.indexOf(service.id).let { if (it < 0) Int.MAX_VALUE else it }
+            }
     }
 }
